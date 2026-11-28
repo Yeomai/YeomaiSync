@@ -15,12 +15,26 @@ import 'package:window_manager/window_manager.dart';
 class _DesktopController with TrayListener, WindowListener {
   bool _initialized = false;
   bool _isMac = false;
+  bool _launchedAtLogin = false;
 
-  Future<void> initialize() async {
+  Future<void> initialize(List<String> args) async {
     if (kIsWeb || _initialized) return;
     _isMac = defaultTargetPlatform == TargetPlatform.macOS;
     if (!_isMac && defaultTargetPlatform != TargetPlatform.windows) return;
     _initialized = true;
+    if (_isMac) {
+      try {
+        _launchedAtLogin =
+            await const MethodChannel(
+              'site.yeomai.yeomaiSync/startup',
+            ).invokeMethod<bool>('launchedAtLogin') ??
+            false;
+      } on PlatformException {
+        _launchedAtLogin = false;
+      }
+    } else {
+      _launchedAtLogin = args.contains('--autostart');
+    }
     await windowManager.ensureInitialized();
     const options = WindowOptions(
       size: Size(460, 720),
@@ -33,8 +47,12 @@ class _DesktopController with TrayListener, WindowListener {
     trayManager.addListener(this);
     await windowManager.waitUntilReadyToShow(options, () async {
       await windowManager.setPreventClose(true);
-      await windowManager.show();
-      await windowManager.focus();
+      if (_launchedAtLogin) {
+        await windowManager.hide();
+      } else {
+        await windowManager.show();
+        await windowManager.focus();
+      }
     });
 
     final assetName = _isMac ? 'assets/tray_icon.png' : 'assets/tray_icon.ico';
@@ -57,8 +75,13 @@ class _DesktopController with TrayListener, WindowListener {
   }
 
   Future<void> setAuthenticated(bool authenticated) async {
-    if (!_initialized || !authenticated) return;
-    await windowManager.hide();
+    if (!_initialized) return;
+    if (authenticated && _launchedAtLogin) {
+      await windowManager.hide();
+      return;
+    }
+    await windowManager.show();
+    await windowManager.focus();
   }
 
   @override
@@ -103,7 +126,8 @@ class _DesktopController with TrayListener, WindowListener {
 class DesktopShell {
   static final _controller = _DesktopController();
 
-  static Future<void> initialize() => _controller.initialize();
+  static Future<void> initialize(List<String> args) =>
+      _controller.initialize(args);
 
   static Future<void> authenticatedChanged(bool authenticated) =>
       _controller.setAuthenticated(authenticated);

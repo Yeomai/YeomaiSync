@@ -9,10 +9,10 @@ import 'ui/login_screen.dart';
 import 'ui/theme.dart';
 import 'ui/theme_controller.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   try {
-    await DesktopShell.initialize();
+    await DesktopShell.initialize(args);
   } catch (error, stackTrace) {
     debugPrint('Desktop shell initialization failed: $error\n$stackTrace');
   }

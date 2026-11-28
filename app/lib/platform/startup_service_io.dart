@@ -8,6 +8,8 @@ class StartupService {
   static const _runKey =
       r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run';
   static const _valueName = 'YeomaiSync';
+  static String get _windowsRunValue =>
+      '"${Platform.resolvedExecutable}" --autostart';
 
   static bool get supported =>
       !kIsWeb &&
@@ -29,8 +31,24 @@ class StartupService {
       '/v',
       _valueName,
     ]);
-    return result.exitCode == 0 &&
-        result.stdout.toString().contains(Platform.resolvedExecutable);
+    if (result.exitCode != 0 ||
+        !result.stdout.toString().contains(Platform.resolvedExecutable)) {
+      return false;
+    }
+    if (!result.stdout.toString().contains('--autostart')) {
+      await Process.run('reg.exe', [
+        'add',
+        _runKey,
+        '/v',
+        _valueName,
+        '/t',
+        'REG_SZ',
+        '/d',
+        _windowsRunValue,
+        '/f',
+      ]);
+    }
+    return true;
   }
 
   static Future<bool> setEnabled(bool enabled) async {
@@ -49,7 +67,7 @@ class StartupService {
             '/t',
             'REG_SZ',
             '/d',
-            '"${Platform.resolvedExecutable}"',
+            _windowsRunValue,
             '/f',
           ]
         : ['delete', _runKey, '/v', _valueName, '/f'];

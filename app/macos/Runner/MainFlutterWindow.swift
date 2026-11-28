@@ -24,6 +24,8 @@ class MainFlutterWindow: NSWindow {
       }
       let service = SMAppService.mainApp
       switch call.method {
+      case "launchedAtLogin":
+        result(AppDelegate.launchedAsLoginItem)
       case "isEnabled":
         result(service.status == .enabled)
       case "setEnabled":

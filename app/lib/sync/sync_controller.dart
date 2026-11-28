@@ -17,7 +17,6 @@ import '../model/pending_message.dart';
 import '../platform/desktop_shell.dart';
 import '../platform/file_actions.dart' as files;
 import '../platform/socket_connector.dart';
-import '../platform/startup_service.dart';
 import '../storage/queue_store.dart';
 
 enum ConnectionStatus { connecting, online, offline }
@@ -162,13 +161,7 @@ class SyncController extends Notifier<SyncState> {
             : null,
       );
       if (authenticated) {
-        var startupEnabled = false;
-        try {
-          startupEnabled = await StartupService.isEnabled();
-        } catch (_) {
-          // A failed login-item query must not prevent a manual launch.
-        }
-        await DesktopShell.authenticatedChanged(startupEnabled);
+        await DesktopShell.authenticatedChanged(true);
         await _refreshLatest();
         _connect();
         unawaited(_flushQueue());
