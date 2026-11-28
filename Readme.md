@@ -154,6 +154,7 @@ message_attachments   消息附件关系及显示顺序
 cd server
 npm ci
 cp .env.example .env
+npm run build
 YEO_ACCOUNT_PASSWORD='至少8位密码' npm run account -- set owner
 npm run dev
 ```
@@ -207,7 +208,7 @@ flutter run -d macos
 HOST=127.0.0.1
 PORT=2501
 DATA_DIR=/www/wwwroot/YeomaiSync/data
-PUBLIC_ORIGIN=https://实际域名
+PUBLIC_ORIGIN=https://sync.example.com
 TRUST_PROXY=1
 COOKIE_SECURE=1
 ```
@@ -289,6 +290,46 @@ IPA 无签名，必须由使用者自行签名后才能真机安装。macOS 和 
 
 该脚本生成便携 zip。安装包使用 Inno Setup 打开 `app/windows/installer.iss` 构建，输出到 `artifacts/`。
 
+### 9.4 GitHub Actions Release 与签名
+
+仓库提供 `.github/workflows/release.yml`，仅支持在 GitHub Actions 页面手动触发：
+
+```text
+Actions → Build and Release → Run workflow
+```
+
+工作流会从 `app/pubspec.yaml` 的 `version` 自动读取版本（忽略 `+` 后的构建号），并用于安装包文件名、服务端包名、Git tag 和 Release 标题。修改版本时只需修改 `app/pubspec.yaml`，当前版本为 `1.0.0`，Release 会发布以下包体：
+
+- `YeomaiSync-1.0.0-android.apk`
+- `YeomaiSync-1.0.0-windows-x64-setup.exe`
+- `YeomaiSync-1.0.0-macos.dmg`
+- `YeomaiSync-1.0.0-ios-unsigned.ipa`
+- `YeomaiSync-1.0.0-server.tar.gz`
+
+服务端包面向 Linux x64 和 Node.js 24，已包含 `server/dist`、生产依赖、`app/build/web` 与 `deploy/`。在服务器执行 `tar -xzf YeomaiSync-1.0.0-server.tar.gz -C /www/wwwroot` 后会得到 `YeomaiSync/` 目录，不需要再运行 npm 构建。首次部署将 `server/.env.example` 复制为 `server/.env` 并填写实际配置，再执行 `npm run account -- set owner` 初始化账号。
+
+#### Android 签名说明
+
+当前 `app/android/app/build.gradle.kts` 的 release 构建使用 Android 调试签名：
+
+```kotlin
+signingConfig = signingConfigs.getByName("debug")
+```
+
+因此该 APK 可以直接侧载安装和测试，但**不能用于 Google Play 正式发布**，也不具备正式发布所需的稳定应用签名。正式发布前必须创建自己的 release keystore，把签名密钥放入 GitHub Actions Secrets，并将 Gradle release 构建切换到该签名配置。调试签名文件不能提交到 Git。
+
+#### iOS 签名说明
+
+GitHub Actions 使用以下命令构建：
+
+```bash
+flutter build ios --release --no-codesign
+```
+
+生成的 IPA 不包含 Apple 开发者签名，不能直接安装到 iPhone 或 iPad。使用者需要通过 Xcode、自己的 Apple Development 证书或可信的侧载工具重新签名。该文件不等同于 TestFlight 或 App Store 包；正式发布需要 Apple Developer Program、证书、Provisioning Profile 和 App Store Connect 流程。
+
+Windows 和 macOS Release 产物当前也未做代码签名或 Apple 公证，首次启动时操作系统可能显示来源未验证警告。
+
 ## 10. 验收清单
 
 - Web、Windows、macOS、iOS、Android 均可输入服务器地址并登录。
@@ -308,8 +349,8 @@ IPA 无签名，必须由使用者自行签名后才能真机安装。macOS 和 
 
 2026-11-28 已完成以下检查：
 
-- 服务端 TypeScript 编译通过，9 项 API/WebSocket/SQLite 集成测试通过。
-- Flutter 静态分析无问题，模型与待发送队列测试通过。
+- 服务端 TypeScript 编译通过，13 项 API/WebSocket/SQLite 集成测试通过。
+- Flutter 静态分析无问题，模型、主题和浏览器识别测试全部通过。
 - Web、macOS、iOS 三个 release 构建成功。
 - 当前产物大小：macOS zip 约 24 MB，无签名 iOS IPA 约 10 MB，Web 全部资源 gzip 后约 14.3 MB。
 - 在 macOS 实机验证了登录、在线消息、服务器断开后的本地待发送、服务恢复后的自动重试，以及后台进程保持。

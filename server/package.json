@@ -11,7 +11,7 @@
     "start": "node --env-file-if-exists=.env dist/server.js",
     "dev": "node --env-file-if-exists=.env --import tsx --watch src/server.ts",
     "test": "tsx --test test/*.test.ts",
-    "account": "node --env-file-if-exists=.env --import tsx src/account-cli.ts"
+    "account": "node --env-file-if-exists=.env dist/account-cli.js"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",

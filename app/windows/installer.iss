@@ -1,5 +1,7 @@
 #define MyAppName "YeomaiSync"
+#ifndef MyAppVersion
 #define MyAppVersion "1.0.0"
+#endif
 #define MyAppPublisher "Yeomai"
 #define MyAppExeName "yeomai_sync.exe"
 
@@ -10,8 +12,8 @@ AppVersion={#MyAppVersion}
 Publisher={#MyAppPublisher}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
-OutputDir=..\..\..\artifacts
-OutputBaseFilename=YeomaiSync-windows-setup
+OutputDir=..\..\artifacts
+OutputBaseFilename=YeomaiSync-{#MyAppVersion}-windows-x64-setup
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
