@@ -195,7 +195,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   void _showError(String message) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+      ..showSnackBar(
+        SnackBar(
+          width: _snackBarWidth(context),
+          content: Text(message, textAlign: TextAlign.center),
+        ),
+      );
   }
 
   @override
@@ -1268,13 +1273,11 @@ class _TextCardState extends State<_TextCard> {
   Future<void> _copy() async {
     await Clipboard.setData(ClipboardData(text: widget.text));
     if (!mounted) return;
-    final availableWidth = MediaQuery.sizeOf(context).width - 32;
-    final snackWidth = availableWidth < 360 ? availableWidth : 360.0;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          width: snackWidth,
+          width: _snackBarWidth(context),
           content: const Text(
             '已复制文字',
             textAlign: TextAlign.center,
@@ -1555,5 +1558,10 @@ String _formatBytes(int bytes) {
   }
   if (bytes >= 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
   return '$bytes B';
+}
+
+double _snackBarWidth(BuildContext context) {
+  final availableWidth = MediaQuery.sizeOf(context).width - 32;
+  return availableWidth < 360 ? availableWidth : 360;
 }
 
