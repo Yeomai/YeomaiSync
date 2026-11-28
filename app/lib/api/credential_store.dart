@@ -1,20 +1,16 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class CredentialStore {
-  static const _storage = FlutterSecureStorage(
-    mOptions: MacOsOptions(usesDataProtectionKeychain: false),
-  );
   static const _tokenKey = 'session_token';
 
   Future<String?> read() async {
     if (kIsWeb) return null;
     try {
-      return await _storage.read(
-        key: _tokenKey,
-      ).timeout(const Duration(seconds: 3));
+      final storage = await SharedPreferences.getInstance();
+      return storage.getString(_tokenKey);
     } catch (error) {
-      debugPrint('Secure token read unavailable: $error');
+      debugPrint('Local token read unavailable: $error');
       return null;
     }
   }
@@ -22,21 +18,20 @@ class CredentialStore {
   Future<void> write(String token) async {
     if (kIsWeb) return;
     try {
-      await _storage.write(
-        key: _tokenKey,
-        value: token,
-      ).timeout(const Duration(seconds: 3));
+      final storage = await SharedPreferences.getInstance();
+      await storage.setString(_tokenKey, token);
     } catch (error) {
-      debugPrint('Secure token write unavailable: $error');
+      debugPrint('Local token write unavailable: $error');
     }
   }
 
   Future<void> clear() async {
     if (kIsWeb) return;
     try {
-      await _storage.delete(key: _tokenKey).timeout(const Duration(seconds: 3));
+      final storage = await SharedPreferences.getInstance();
+      await storage.remove(_tokenKey);
     } catch (error) {
-      debugPrint('Secure token delete unavailable: $error');
+      debugPrint('Local token delete unavailable: $error');
     }
   }
 }

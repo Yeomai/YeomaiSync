@@ -1198,7 +1198,7 @@ class _MessageCardState extends State<_MessageCard> {
             children: [
               if (widget.message.text.isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.only(bottom: 8, right: 6),
                   child: _TextCard(
                     text: widget.message.text,
                     showBorder: widget.message.attachments.isNotEmpty,

@@ -110,7 +110,7 @@ message_attachments   消息附件关系及显示顺序
 - 唯一账号通过服务端命令初始化或重置，密码最少 8 个字符，使用随机盐和 scrypt 哈希。
 - 登录会话默认 30 天。服务端只保存令牌 SHA-256 哈希。
 - Web 使用同域 `HttpOnly + Secure + SameSite=Strict` Cookie。
-- 原生端使用 Bearer Token，存入 macOS/iOS Keychain、Android Keystore 或 Windows 凭据保护存储。
+- 原生端使用 Bearer Token，存入系统提供的应用本地普通存储；不使用 macOS/iOS Keychain、Android Keystore 或 Windows 凭据管理器。
 - 正式原生构建只允许连接 HTTPS，`localhost` 和 `127.0.0.1` 可在开发时使用 HTTP。
 - 服务端接受任意附件类型；图片在确认安全类型后允许内嵌预览，其他文件一律通过下载方式返回。
 - 登录和全局 API 均有限流；Nginx 应限制公网只开放 80/443/SSH。
