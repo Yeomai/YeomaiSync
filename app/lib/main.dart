@@ -13,6 +13,9 @@ import 'ui/theme_controller.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  PaintingBinding.instance.imageCache
+    ..clear()
+    ..clearLiveImages();
   try {
     await DesktopShell.initialize(args);
   } catch (error, stackTrace) {
@@ -68,4 +71,3 @@ class _Entry extends ConsumerWidget {
     );
   }
 }
-

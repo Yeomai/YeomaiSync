@@ -131,16 +131,21 @@ class SyncController extends Notifier<SyncState> {
       final serverUrl = kIsWeb
           ? ApiClient.defaultServerUrl()
           : savedServer ?? ApiClient.defaultServerUrl();
-      _api = ApiClient(
-        baseUrl: serverUrl,
-        credentials: CredentialStore(),
-      );
+      _api = ApiClient(baseUrl: serverUrl, credentials: CredentialStore());
       final pending = await _queue.loadAll();
       state = state.copyWith(
         serverUrl: serverUrl,
         pending: pending,
         pendingStatus: {
-          for (final item in pending) item.id: PendingStatus.queued,
+          for (final item in pending)
+            item.id: item.retryExhausted
+                ? PendingStatus.skipped
+                : PendingStatus.queued,
+        },
+        pendingErrors: {
+          for (final item in pending)
+            if (item.retryExhausted)
+              item.id: '连续失败 ${PendingMessage.maxFailures} 次，已跳过',
         },
       );
 
@@ -169,10 +174,7 @@ class SyncController extends Notifier<SyncState> {
     } catch (error) {
       if (_disposed) return;
       debugPrint('YeomaiSync bootstrap failed: $error');
-      state = state.copyWith(
-        bootstrapped: true,
-        error: _messageFor(error),
-      );
+      state = state.copyWith(bootstrapped: true, error: _messageFor(error));
     }
   }
 
@@ -187,10 +189,7 @@ class SyncController extends Notifier<SyncState> {
         clearError: true,
         serverUrl: normalized,
       );
-      _api = ApiClient(
-        baseUrl: normalized,
-        credentials: CredentialStore(),
-      );
+      _api = ApiClient(baseUrl: normalized, credentials: CredentialStore());
       await _api.login(normalized, username, password);
       final preferences = await SharedPreferences.getInstance();
       await preferences.setString(_serverKey, normalized);
@@ -204,10 +203,7 @@ class SyncController extends Notifier<SyncState> {
       _connect();
       unawaited(_flushQueue());
     } catch (error) {
-      state = state.copyWith(
-        loading: false,
-        error: _messageFor(error),
-      );
+      state = state.copyWith(loading: false, error: _messageFor(error));
     }
   }
 
@@ -284,10 +280,7 @@ class SyncController extends Notifier<SyncState> {
         clearError: true,
       );
     } catch (error) {
-      state = state.copyWith(
-        loading: false,
-        error: _messageFor(error),
-      );
+      state = state.copyWith(loading: false, error: _messageFor(error));
       if (error is ApiException && error.isUnauthorized) _expireSession();
     }
   }
@@ -308,10 +301,7 @@ class SyncController extends Notifier<SyncState> {
         loadingMore: false,
       );
     } catch (error) {
-      state = state.copyWith(
-        loadingMore: false,
-        error: _messageFor(error),
-      );
+      state = state.copyWith(loadingMore: false, error: _messageFor(error));
     }
   }
 
@@ -376,8 +366,7 @@ class SyncController extends Notifier<SyncState> {
     final messages = <String, Message>{
       for (final item in state.messages) item.id: item,
       message.id: message,
-    }.values.toList()
-      ..sort((a, b) => a.seq.compareTo(b.seq));
+    }.values.toList()..sort((a, b) => a.seq.compareTo(b.seq));
     state = state.copyWith(messages: messages);
   }
 
@@ -394,8 +383,21 @@ class SyncController extends Notifier<SyncState> {
 
   Future<bool> queueMessage(String text, List<PickedFile> pickedFiles) async {
     final cleanText = text.trimRight();
-    if (cleanText.trim().isEmpty && pickedFiles.isEmpty) return false;
-    if (pickedFiles.length > 4) {
+    final skippedFiles = pickedFiles
+        .where((file) => file.size == 0)
+        .toList(growable: false);
+    final sendableFiles = pickedFiles
+        .where((file) => file.size > 0)
+        .toList(growable: false);
+    if (cleanText.trim().isEmpty && sendableFiles.isEmpty) {
+      state = state.copyWith(
+        error: skippedFiles.isEmpty
+            ? '消息不能为空'
+            : '${skippedZeroByteMessage(skippedFiles.map((file) => file.name))}，消息未发送',
+      );
+      return false;
+    }
+    if (sendableFiles.length > 4) {
       state = state.copyWith(error: '每条消息最多包含 4 个附件');
       return false;
     }
@@ -403,8 +405,8 @@ class SyncController extends Notifier<SyncState> {
       state = state.copyWith(error: '文字不能超过 10000 个字符');
       return false;
     }
-    final total = pickedFiles.fold<int>(0, (sum, file) => sum + file.size);
-    if (pickedFiles.any((file) => file.size > _maxAttachment)) {
+    final total = sendableFiles.fold<int>(0, (sum, file) => sum + file.size);
+    if (sendableFiles.any((file) => file.size > _maxAttachment)) {
       state = state.copyWith(error: '单个附件不能超过 50 MB');
       return false;
     }
@@ -413,7 +415,7 @@ class SyncController extends Notifier<SyncState> {
       return false;
     }
 
-    final attachments = pickedFiles
+    final attachments = sendableFiles
         .map(
           (file) => PendingAttachment(
             id: _uuid.v7(),
@@ -442,7 +444,10 @@ class SyncController extends Notifier<SyncState> {
           ...state.pendingStatus,
           staged.id: PendingStatus.queued,
         },
-        clearError: true,
+        clearError: skippedFiles.isEmpty,
+        error: skippedFiles.isEmpty
+            ? null
+            : skippedZeroByteMessage(skippedFiles.map((file) => file.name)),
       );
       if (state.online) {
         unawaited(_flushQueue());
@@ -461,26 +466,88 @@ class SyncController extends Notifier<SyncState> {
     _flushing = true;
     try {
       for (final pending in [...state.pending]) {
+        if (pending.retryExhausted) {
+          _setPendingStatus(
+            pending.id,
+            PendingStatus.skipped,
+            error: '连续失败 ${PendingMessage.maxFailures} 次，已跳过',
+          );
+          continue;
+        }
         _setPendingStatus(pending.id, PendingStatus.uploading);
         try {
+          final sentAttachments = <PendingAttachment>[];
+          final skippedNames = <String>[];
           for (final attachment in pending.attachments) {
-            await _api.uploadAttachment(attachment);
+            if (attachment.size == 0) {
+              skippedNames.add(attachment.name);
+              continue;
+            }
+            try {
+              await _api.uploadAttachment(attachment);
+              sentAttachments.add(attachment);
+            } on ApiException catch (error) {
+              if (error.code == 'empty_file') {
+                skippedNames.add(attachment.name);
+                continue;
+              }
+              rethrow;
+            }
           }
-          final created = await _api.createMessage(pending);
+          if (pending.text.trim().isEmpty && sentAttachments.isEmpty) {
+            await _queue.remove(pending.id);
+            final notice = skippedNames.isEmpty
+                ? '消息没有可发送内容，已跳过'
+                : '${skippedZeroByteMessage(skippedNames)}，消息未发送';
+            state = state.copyWith(
+              pending: state.pending
+                  .where((item) => item.id != pending.id)
+                  .toList(growable: false),
+              pendingStatus: Map.of(state.pendingStatus)..remove(pending.id),
+              pendingErrors: Map.of(state.pendingErrors)..remove(pending.id),
+              error: notice,
+            );
+            continue;
+          }
+          final created = await _api.createMessage(pending, sentAttachments);
           _upsertMessage(created);
           await _queue.remove(pending.id);
+          final skippedMessage = skippedNames.isEmpty
+              ? null
+              : skippedZeroByteMessage(skippedNames);
           state = state.copyWith(
             pending: state.pending
                 .where((item) => item.id != pending.id)
                 .toList(growable: false),
             pendingStatus: Map.of(state.pendingStatus)..remove(pending.id),
             pendingErrors: Map.of(state.pendingErrors)..remove(pending.id),
+            error: skippedMessage,
           );
         } catch (error) {
+          final failedPending = pending.copyWith(
+            failureCount: pending.failureCount + 1,
+          );
+          try {
+            await _queue.save(failedPending);
+          } catch (saveError) {
+            debugPrint('Failed to persist pending retry count: $saveError');
+          }
+          final failedIndex = state.pending.indexWhere(
+            (item) => item.id == pending.id,
+          );
+          if (failedIndex >= 0) {
+            final updatedPending = [...state.pending];
+            updatedPending[failedIndex] = failedPending;
+            state = state.copyWith(pending: updatedPending);
+          }
+          final exhausted = failedPending.retryExhausted;
+          final errorMessage = _messageFor(error);
           _setPendingStatus(
             pending.id,
-            PendingStatus.failed,
-            error: _messageFor(error),
+            exhausted ? PendingStatus.skipped : PendingStatus.failed,
+            error: exhausted
+                ? '连续失败 ${PendingMessage.maxFailures} 次，已跳过；后续消息继续发送'
+                : '$errorMessage（第 ${failedPending.failureCount}/${PendingMessage.maxFailures} 次失败）',
           );
           if (error is ApiException && error.isUnauthorized) {
             _expireSession();
@@ -488,6 +555,12 @@ class SyncController extends Notifier<SyncState> {
               (error.statusCode ?? 0) >= 400 &&
               (error.statusCode ?? 0) < 500)) {
             _socketLost();
+          }
+          if (exhausted && state.online) {
+            state = state.copyWith(
+              error: '消息连续失败 ${PendingMessage.maxFailures} 次，已跳过并继续发送后续内容',
+            );
+            continue;
           }
           break;
         }
@@ -497,11 +570,7 @@ class SyncController extends Notifier<SyncState> {
     }
   }
 
-  void _setPendingStatus(
-    String id,
-    PendingStatus status, {
-    String? error,
-  }) {
+  void _setPendingStatus(String id, PendingStatus status, {String? error}) {
     final errors = Map.of(state.pendingErrors);
     if (error == null) {
       errors.remove(id);
@@ -515,6 +584,19 @@ class SyncController extends Notifier<SyncState> {
   }
 
   Future<void> retryPending(String id) async {
+    final index = state.pending.indexWhere((item) => item.id == id);
+    if (index >= 0 && state.pending[index].retryExhausted) {
+      final reset = state.pending[index].copyWith(failureCount: 0);
+      try {
+        await _queue.save(reset);
+      } catch (error) {
+        state = state.copyWith(error: _messageFor(error));
+        return;
+      }
+      final pending = [...state.pending];
+      pending[index] = reset;
+      state = state.copyWith(pending: pending);
+    }
     _setPendingStatus(id, PendingStatus.queued);
     if (!state.online) _connect();
     await _flushQueue();
@@ -523,7 +605,9 @@ class SyncController extends Notifier<SyncState> {
   Future<void> removePending(String id) async {
     await _queue.remove(id);
     state = state.copyWith(
-      pending: state.pending.where((item) => item.id != id).toList(growable: false),
+      pending: state.pending
+          .where((item) => item.id != id)
+          .toList(growable: false),
       pendingStatus: Map.of(state.pendingStatus)..remove(id),
       pendingErrors: Map.of(state.pendingErrors)..remove(id),
     );
@@ -581,6 +665,10 @@ class SyncController extends Notifier<SyncState> {
     }
   }
 
+  Future<Uint8List> previewImage(Attachment attachment) {
+    return _api.downloadAttachment(attachment.id);
+  }
+
   void _updateDownload(String id, double? progress) {
     final values = Map<String, double>.of(state.downloadProgress);
     if (progress == null) {
@@ -625,4 +713,3 @@ class SyncController extends Notifier<SyncState> {
     _closeSocket();
   }
 }
-
