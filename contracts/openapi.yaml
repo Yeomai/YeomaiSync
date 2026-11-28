@@ -1,0 +1,486 @@
+openapi: 3.1.0
+info:
+  title: YeomaiSync API
+  version: 1.0.0
+  description: Single-account, single-timeline synchronization API.
+servers:
+  - url: https://sync.example.com
+paths:
+  /api/v1/health:
+    get:
+      summary: Service health
+      security: []
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
+  /api/v1/auth/login:
+    post:
+      summary: Web login using an HttpOnly session cookie
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Logged in
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Error"
+  /api/v1/auth/device-login:
+    post:
+      summary: Native device login using a bearer token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Logged in
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/User"
+                  - type: object
+                    required: [token, expiresIn]
+                    properties:
+                      token:
+                        type: string
+                      expiresIn:
+                        type: integer
+        "401":
+          $ref: "#/components/responses/Error"
+  /api/v1/auth/session:
+    get:
+      summary: Validate the current session
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: deviceId
+          in: query
+          schema:
+            type: string
+        - name: deviceName
+          in: query
+          schema:
+            type: string
+        - name: platform
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Current account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Error"
+  /api/v1/auth/logout:
+    post:
+      summary: Revoke the current session
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        "204":
+          description: Logged out
+  /api/v1/auth/account:
+    put:
+      summary: Update the account username or password
+      description: The current session is replaced, and all other sessions are revoked.
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAccount"
+      responses:
+        "200":
+          description: Updated account and replacement session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+  /api/v1/auth/sessions:
+    get:
+      summary: List all active login sessions
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Active sessions, with the current session first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/LoginSession"
+        "401":
+          $ref: "#/components/responses/Error"
+  /api/v1/auth/sessions/{sessionId}:
+    delete:
+      summary: Revoke one login session
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Session revoked
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/uploads/{uploadId}:
+    put:
+      summary: Upload original file bytes idempotently
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/UploadId"
+        - name: X-File-Name
+          in: header
+          required: false
+          schema:
+            type: string
+          description: Percent-encoded original file name
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: Idempotent retry returned an existing upload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Attachment"
+        "201":
+          description: Upload stored
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Attachment"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/messages:
+    get:
+      summary: Read timeline messages
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 30
+        - name: before
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: after
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: Messages in ascending order within the page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessagePage"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      summary: Create a message idempotently
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateMessage"
+      responses:
+        "200":
+          description: Existing idempotent result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "201":
+          description: Message created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      summary: Permanently clear all messages and stored files
+      description: Deletes messages, attachment records, pending uploads, media files and temporary uploads. The account and login sessions are retained.
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        "204":
+          description: All message data cleared
+        "401":
+          $ref: "#/components/responses/Error"
+  /api/v1/messages/{id}:
+    delete:
+      summary: Permanently delete a message and its media
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Deleted
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/files/{attachmentId}:
+    get:
+      summary: Download original media
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: attachmentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: download
+          in: query
+          schema:
+            type: string
+            enum: ["1"]
+      responses:
+        "200":
+          description: Original file
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: Partial original file
+        "404":
+          $ref: "#/components/responses/Error"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: ym_session
+  parameters:
+    UploadId:
+      name: uploadId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    Error:
+      description: API error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+          format: password
+        deviceId:
+          type: string
+          description: Stable client-generated device identifier
+        deviceName:
+          type: string
+        platform:
+          type: string
+          maxLength: 50
+          description: Client platform or detected web browser identifier
+    User:
+      type: object
+      required: [username]
+      properties:
+        username:
+          type: string
+    Attachment:
+      type: object
+      required: [id, name, mime, size]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        mime:
+          type: string
+        size:
+          type: integer
+          minimum: 1
+    Message:
+      type: object
+      required: [id, seq, text, attachments, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        seq:
+          type: integer
+        text:
+          type: string
+          maxLength: 10000
+        attachments:
+          type: array
+          maxItems: 4
+          items:
+            $ref: "#/components/schemas/Attachment"
+        createdAt:
+          type: string
+          format: date-time
+    MessagePage:
+      type: object
+      required: [items, hasMore]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Message"
+        hasMore:
+          type: boolean
+    CreateMessage:
+      type: object
+      required: [id, text, attachmentIds]
+      properties:
+        id:
+          type: string
+          format: uuid
+        text:
+          type: string
+          maxLength: 10000
+        attachmentIds:
+          type: array
+          maxItems: 4
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+    UpdateAccount:
+      type: object
+      required: [username, currentPassword, newPassword]
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 100
+        currentPassword:
+          type: string
+          format: password
+        newPassword:
+          type: string
+          format: password
+          description: Empty string keeps the current password.
+    LoginSession:
+      type: object
+      required:
+        [id, createdAt, expiresAt, current, online]
+      properties:
+        id:
+          type: string
+          format: uuid
+        deviceName:
+          type: [string, "null"]
+        platform:
+          type: [string, "null"]
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        lastSeenAt:
+          type: [string, "null"]
+          format: date-time
+        current:
+          type: boolean
+        online:
+          type: boolean
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+

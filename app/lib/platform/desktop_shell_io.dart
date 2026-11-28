@@ -1,0 +1,111 @@
+// The legacy tray bridge is pinned for Flutter 3.47 compatibility.
+// shortcut: migrate to tray_manager's native API when Flutter is upgraded, not needed for v1.
+// ignore_for_file: deprecated_member_use
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:tray_manager/legacy.dart';
+import 'package:window_manager/window_manager.dart';
+
+class _DesktopController with TrayListener, WindowListener {
+  bool _initialized = false;
+  bool _isMac = false;
+
+  Future<void> initialize() async {
+    if (kIsWeb || _initialized) return;
+    _isMac = defaultTargetPlatform == TargetPlatform.macOS;
+    if (!_isMac && defaultTargetPlatform != TargetPlatform.windows) return;
+    _initialized = true;
+    await windowManager.ensureInitialized();
+    const options = WindowOptions(
+      size: Size(460, 720),
+      minimumSize: Size(380, 560),
+      center: true,
+      title: 'YeomaiSync',
+      skipTaskbar: false,
+    );
+    windowManager.addListener(this);
+    trayManager.addListener(this);
+    await windowManager.waitUntilReadyToShow(options, () async {
+      await windowManager.setPreventClose(true);
+      await windowManager.show();
+      await windowManager.focus();
+    });
+
+    final assetName = _isMac ? 'assets/tray_icon.png' : 'assets/tray_icon.ico';
+    final asset = await rootBundle.load(assetName);
+    final temp = await getTemporaryDirectory();
+    final iconPath = p.join(temp.path, p.basename(assetName));
+    await Directory(p.dirname(iconPath)).create(recursive: true);
+    await File(iconPath).writeAsBytes(asset.buffer.asUint8List(), flush: true);
+    await trayManager.setIcon(iconPath);
+    await trayManager.setToolTip('YeomaiSync');
+    await trayManager.setContextMenu(
+      Menu(
+        items: [
+          MenuItem(key: 'show', label: '打开 YeomaiSync'),
+          MenuItem.separator(),
+          MenuItem(key: 'exit', label: '退出'),
+        ],
+      ),
+    );
+  }
+
+  Future<void> setAuthenticated(bool authenticated) async {
+    if (!_initialized || !authenticated) return;
+    await windowManager.hide();
+  }
+
+  @override
+  void onWindowClose() {
+    windowManager.hide();
+  }
+
+  @override
+  void onTrayIconMouseDown() {
+    _toggleWindow();
+  }
+
+  @override
+  void onTrayIconRightMouseDown() {
+    trayManager.popUpContextMenu();
+  }
+
+  @override
+  void onTrayMenuItemClick(MenuItem menuItem) {
+    switch (menuItem.key) {
+      case 'show':
+        _toggleWindow(forceShow: true);
+      case 'exit':
+        Timer.run(() async {
+          await trayManager.destroy();
+          await windowManager.destroy();
+          exit(0);
+        });
+    }
+  }
+
+  Future<void> _toggleWindow({bool forceShow = false}) async {
+    if (await windowManager.isVisible() && !forceShow) {
+      await windowManager.hide();
+      return;
+    }
+    await windowManager.show();
+    await windowManager.focus();
+  }
+}
+
+class DesktopShell {
+  static final _controller = _DesktopController();
+
+  static Future<void> initialize() => _controller.initialize();
+
+  static Future<void> authenticatedChanged(bool authenticated) =>
+      _controller.setAuthenticated(authenticated);
+}
+

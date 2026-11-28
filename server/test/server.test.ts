@@ -1,0 +1,469 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import type { FastifyInstance } from "fastify";
+import WebSocket from "ws";
+import { createSession, sessionFromToken, setAccount } from "../src/auth.js";
+import { openDatabase } from "../src/db.js";
+import { buildServer } from "../src/server.js";
+
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
+
+let dataDir = "";
+let app: FastifyInstance;
+let baseUrl = "";
+let token = "";
+
+function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  return { Authorization: `Bearer ${token}`, ...extra };
+}
+
+async function upload(id: string, body: Buffer = PNG, name = "pixel.png") {
+  return fetch(`${baseUrl}/api/v1/uploads/${id}`, {
+    method: "PUT",
+    headers: authHeaders({
+      "Content-Type": "application/octet-stream",
+      "X-File-Name": encodeURIComponent(name),
+    }),
+    body: body as BodyInit,
+  });
+}
+
+async function uploadWithToken(
+  id: string,
+  uploadToken: string,
+  body: Buffer = PNG,
+  name = "pixel.png",
+) {
+  return fetch(`${baseUrl}/api/v1/uploads/${id}`, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${uploadToken}`,
+      "Content-Type": "application/octet-stream",
+      "X-File-Name": encodeURIComponent(name),
+    },
+    body: body as BodyInit,
+  });
+}
+
+before(async () => {
+  dataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "yeomai-sync-test-"));
+  const db = openDatabase(dataDir);
+  await setAccount(db, "owner", "test-password");
+  db.close();
+  app = await buildServer({
+    config: {
+      dataDir,
+      cookieSecure: false,
+      rateLimitMax: 1000,
+      maxUploadBytes: 1024,
+      maxMessageBytes: 4096,
+    },
+  });
+  await app.listen({ host: "127.0.0.1", port: 0 });
+  const address = app.server.address();
+  assert(address && typeof address === "object");
+  baseUrl = `http://127.0.0.1:${address.port}`;
+  const response = await fetch(`${baseUrl}/api/v1/auth/device-login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "owner", password: "test-password" }),
+  });
+  assert.equal(response.status, 200);
+  token = ((await response.json()) as { token: string }).token;
+});
+
+after(async () => {
+  await app.close();
+  await fs.promises.rm(dataDir, { recursive: true, force: true });
+});
+
+test("web login sets an HttpOnly cookie", async () => {
+  const response = await fetch(`${baseUrl}/api/v1/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "owner", password: "test-password" }),
+  });
+  assert.equal(response.status, 200);
+  const cookie = response.headers.get("set-cookie");
+  assert.match(cookie ?? "", /ym_session=/);
+  assert.match(cookie ?? "", /HttpOnly/i);
+  assert.match(cookie ?? "", /Max-Age=34560000/i);
+
+  const session = await fetch(`${baseUrl}/api/v1/auth/session`, {
+    headers: { Cookie: cookie?.split(";")[0] ?? "" },
+  });
+  assert.equal(session.status, 200);
+  assert.match(session.headers.get("set-cookie") ?? "", /Max-Age=34560000/i);
+});
+
+test("web session cookie authenticates WebSocket connections", async () => {
+  const response = await fetch(`${baseUrl}/api/v1/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "owner", password: "test-password" }),
+  });
+  const cookie = response.headers.get("set-cookie")?.split(";")[0];
+  assert(cookie);
+  const socket = new WebSocket(`${baseUrl}/ws`, {
+    headers: { Cookie: cookie },
+  });
+  const ready = await new Promise<{ type: string }>((resolve, reject) => {
+    socket.once("message", (data) => {
+      resolve(JSON.parse(data.toString()) as { type: string });
+    });
+    socket.once("error", reject);
+  });
+  assert.equal(ready.type, "ready");
+  socket.close();
+});
+
+test("device login is unavailable to browser origins", async () => {
+  const response = await fetch(`${baseUrl}/api/v1/auth/device-login`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Origin: "https://example.com",
+    },
+    body: JSON.stringify({ username: "owner", password: "test-password" }),
+  });
+  assert.equal(response.status, 403);
+});
+
+test("rejects unauthenticated history requests", async () => {
+  const response = await fetch(`${baseUrl}/api/v1/messages`);
+  assert.equal(response.status, 401);
+});
+
+test("uploads original media and creates an idempotent message", async () => {
+  const uploadId = randomUUID();
+  const firstUpload = await upload(uploadId);
+  assert.equal(firstUpload.status, 201);
+  assert.deepEqual(await firstUpload.json(), {
+    id: uploadId,
+    name: "pixel.png",
+    mime: "image/png",
+    size: PNG.length,
+  });
+
+  const retryUpload = await upload(uploadId);
+  assert.equal(retryUpload.status, 200);
+
+  const messageId = randomUUID();
+  const create = () =>
+    fetch(`${baseUrl}/api/v1/messages`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        id: messageId,
+        text: "来自另一台设备",
+        attachmentIds: [uploadId],
+      }),
+    });
+  const response = await create();
+  assert.equal(response.status, 201);
+  const message = (await response.json()) as {
+    id: string;
+    seq: number;
+    text: string;
+    attachments: { id: string; name: string }[];
+  };
+  assert.equal(message.id, messageId);
+  assert.equal(message.text, "来自另一台设备");
+  assert.equal(message.attachments[0].name, "pixel.png");
+
+  const retry = await create();
+  assert.equal(retry.status, 200);
+  assert.equal(((await retry.json()) as { seq: number }).seq, message.seq);
+
+  const partial = await fetch(`${baseUrl}/api/v1/files/${uploadId}`, {
+    headers: authHeaders({ Range: "bytes=0-7" }),
+  });
+  assert.equal(partial.status, 206);
+  assert.equal((await partial.arrayBuffer()).byteLength, 8);
+
+  const history = await fetch(`${baseUrl}/api/v1/messages?limit=30`, {
+    headers: authHeaders(),
+  });
+  assert.equal(history.status, 200);
+  const page = (await history.json()) as { items: { id: string }[] };
+  assert.equal(page.items.at(-1)?.id, messageId);
+});
+
+test("rejects an oversized upload", async () => {
+  const response = await upload(randomUUID(), Buffer.alloc(2048));
+  assert.equal(response.status, 413);
+});
+
+test("accepts arbitrary files but serves unknown types as attachments", async () => {
+  const uploadId = randomUUID();
+  const response = await upload(
+    uploadId,
+    Buffer.from("plain text that must never be served as media"),
+    "notes.txt",
+  );
+  assert.equal(response.status, 201);
+  assert.equal(
+    ((await response.json()) as { mime: string }).mime,
+    "application/octet-stream",
+  );
+
+  const messageId = randomUUID();
+  const created = await fetch(`${baseUrl}/api/v1/messages`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ id: messageId, text: "", attachmentIds: [uploadId] }),
+  });
+  assert.equal(created.status, 201);
+
+  const download = await fetch(`${baseUrl}/api/v1/files/${uploadId}`, {
+    headers: authHeaders(),
+  });
+  assert.equal(download.status, 200);
+  assert.match(
+    download.headers.get("content-disposition") ?? "",
+    /^attachment;/,
+  );
+});
+
+test("sends realtime events and deletes media globally", async () => {
+  const updates: Buffer[] = [];
+  const waiters: ((value: Buffer) => void)[] = [];
+  const nextUpdate = async (): Promise<Buffer> => {
+    if (updates.length > 0) return updates.shift()!;
+    return new Promise((resolve) => waiters.push(resolve));
+  };
+  const socket = new WebSocket(`${baseUrl}/ws`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  socket.on("message", (data) => {
+    const update = Buffer.from(data as Buffer);
+    const waiter = waiters.shift();
+    if (waiter) {
+      waiter(update);
+    } else {
+      updates.push(update);
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    socket.once("open", resolve);
+    socket.once("error", reject);
+  });
+  const ready = await nextUpdate();
+  assert.equal(
+    (JSON.parse(ready.toString()) as { type: string }).type,
+    "ready",
+  );
+
+  const uploadId = randomUUID();
+  assert.equal((await upload(uploadId)).status, 201);
+  const messageId = randomUUID();
+  const created = await fetch(`${baseUrl}/api/v1/messages`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ id: messageId, text: "", attachmentIds: [uploadId] }),
+  });
+  assert.equal(created.status, 201);
+  const event = JSON.parse((await nextUpdate()).toString()) as {
+    type: string;
+  };
+  assert.equal(event.type, "message.created");
+
+  const deleted = await fetch(`${baseUrl}/api/v1/messages/${messageId}`, {
+    method: "DELETE",
+    headers: authHeaders(),
+  });
+  assert.equal(deleted.status, 204);
+  const file = await fetch(`${baseUrl}/api/v1/files/${uploadId}`, {
+    headers: authHeaders(),
+  });
+  assert.equal(file.status, 404);
+  socket.close();
+});
+
+test("serves history with stable cursors", async () => {
+  const page = await fetch(`${baseUrl}/api/v1/messages?after=0&limit=30`, {
+    headers: authHeaders(),
+  });
+  assert.equal(page.status, 200);
+  const body = (await page.json()) as {
+    items: { seq: number }[];
+    hasMore: boolean;
+  };
+  assert(Array.isArray(body.items));
+  assert.equal(typeof body.hasMore, "boolean");
+});
+
+test("resetting the account revokes existing sessions", async () => {
+  const db = openDatabase(dataDir);
+  const existingToken = createSession(db, 30);
+  assert(sessionFromToken(db, existingToken));
+  await setAccount(db, "owner", "test-password");
+  assert.equal(sessionFromToken(db, existingToken), null);
+  db.close();
+});
+
+test("account update replaces the current session and revokes the old token", async () => {
+  const db = openDatabase(dataDir);
+  await setAccount(db, "owner", "test-password");
+  const oldToken = createSession(db, 30);
+  db.close();
+
+  const response = await fetch(`${baseUrl}/api/v1/auth/account`, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${oldToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      username: "owner-updated",
+      currentPassword: "test-password",
+      newPassword: "updated-password",
+    }),
+  });
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as { username: string; token: string };
+  assert.equal(body.username, "owner-updated");
+  assert(body.token);
+
+  const oldSession = await fetch(`${baseUrl}/api/v1/auth/session`, {
+    headers: { Authorization: `Bearer ${oldToken}` },
+  });
+  assert.equal(oldSession.status, 401);
+  const newSession = await fetch(`${baseUrl}/api/v1/auth/session`, {
+    headers: { Authorization: `Bearer ${body.token}` },
+  });
+  assert.equal(newSession.status, 200);
+
+  const restore = openDatabase(dataDir);
+  await setAccount(restore, "owner", "test-password");
+  restore.close();
+});
+
+test("lists device sessions and revokes only the selected device", async () => {
+  const db = openDatabase(dataDir);
+  await setAccount(db, "owner", "test-password");
+  const currentToken = createSession(db, 30, {
+    deviceId: "device-current",
+    deviceName: "Current Mac",
+    platform: "macos",
+  });
+  const otherToken = createSession(db, 30, {
+    deviceId: "device-other",
+    deviceName: "Other Windows",
+    platform: "windows",
+  });
+  db.close();
+
+  const events: Buffer[] = [];
+  const waiters: ((value: Buffer) => void)[] = [];
+  const socket = new WebSocket(`${baseUrl}/ws`, {
+    headers: { Authorization: `Bearer ${otherToken}` },
+  });
+  socket.on("message", (data) => {
+    const event = Buffer.from(data as Buffer);
+    const waiter = waiters.shift();
+    if (waiter) waiter(event);
+    else events.push(event);
+  });
+  const nextEvent = async (): Promise<Buffer> => {
+    if (events.length > 0) return events.shift()!;
+    return new Promise((resolve) => waiters.push(resolve));
+  };
+  await new Promise<void>((resolve, reject) => {
+    socket.once("open", resolve);
+    socket.once("error", reject);
+  });
+  assert.equal(
+    (JSON.parse((await nextEvent()).toString()) as { type: string }).type,
+    "ready",
+  );
+
+  const list = await fetch(`${baseUrl}/api/v1/auth/sessions`, {
+    headers: { Authorization: `Bearer ${currentToken}` },
+  });
+  assert.equal(list.status, 200);
+  const sessions = (await list.json()) as {
+    items: {
+      id: string;
+      deviceName: string;
+      current: boolean;
+      online: boolean;
+    }[];
+  };
+  assert.equal(sessions.items[0].current, true);
+  const other = sessions.items.find((item) => item.deviceName === "Other Windows");
+  assert(other);
+  assert.equal(other.online, true);
+
+  const revoked = await fetch(`${baseUrl}/api/v1/auth/sessions/${other.id}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${currentToken}` },
+  });
+  assert.equal(revoked.status, 204);
+  assert.equal(
+    (JSON.parse((await nextEvent()).toString()) as { type: string }).type,
+    "session.revoked",
+  );
+  const otherSession = await fetch(`${baseUrl}/api/v1/auth/session`, {
+    headers: { Authorization: `Bearer ${otherToken}` },
+  });
+  assert.equal(otherSession.status, 401);
+
+  const currentSession = await fetch(`${baseUrl}/api/v1/auth/session`, {
+    headers: { Authorization: `Bearer ${currentToken}` },
+  });
+  assert.equal(currentSession.status, 200);
+  socket.close();
+});
+
+test("clears all messages and files without deleting the account or session", async () => {
+  const db = openDatabase(dataDir);
+  await setAccount(db, "owner", "test-password");
+  const clearToken = createSession(db, 30);
+  db.close();
+
+  const uploadId = randomUUID();
+  assert.equal((await uploadWithToken(uploadId, clearToken)).status, 201);
+  const orphanUploadId = randomUUID();
+  assert.equal((await uploadWithToken(orphanUploadId, clearToken)).status, 201);
+  const messageId = randomUUID();
+  const created = await fetch(`${baseUrl}/api/v1/messages`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${clearToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ id: messageId, text: "clear me", attachmentIds: [uploadId] }),
+  });
+  assert.equal(created.status, 201);
+
+  const cleared = await fetch(`${baseUrl}/api/v1/messages`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${clearToken}` },
+  });
+  assert.equal(cleared.status, 204);
+
+  const history = await fetch(`${baseUrl}/api/v1/messages`, {
+    headers: { Authorization: `Bearer ${clearToken}` },
+  });
+  assert.deepEqual((await history.json()) as { items: unknown[] }, {
+    items: [],
+    hasMore: false,
+  });
+  const file = await fetch(`${baseUrl}/api/v1/files/${uploadId}`, {
+    headers: { Authorization: `Bearer ${clearToken}` },
+  });
+  assert.equal(file.status, 404);
+  const session = await fetch(`${baseUrl}/api/v1/auth/session`, {
+    headers: { Authorization: `Bearer ${clearToken}` },
+  });
+  assert.equal(session.status, 200);
+});
+

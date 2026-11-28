@@ -1,0 +1,57 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:yeomai_sync/model/message.dart';
+import 'package:yeomai_sync/model/pending_message.dart';
+
+void main() {
+  test('parses a message with multiple attachments', () {
+    final message = Message.fromJson({
+      'id': '0198d94c-2000-7000-8000-000000000001',
+      'seq': 12,
+      'text': '同步内容',
+      'createdAt': '2026-11-28T02:00:00.000Z',
+      'attachments': [
+        {
+          'id': '0198d94c-2000-7000-8000-000000000002',
+          'name': 'photo.heic',
+          'mime': 'image/heic',
+          'size': 123,
+        },
+        {
+          'id': '0198d94c-2000-7000-8000-000000000003',
+          'name': 'clip.mp4',
+          'mime': 'video/mp4',
+          'size': 456,
+        },
+      ],
+    });
+
+    expect(message.seq, 12);
+    expect(message.attachments, hasLength(2));
+    expect(message.attachments.last.name, 'clip.mp4');
+  });
+
+  test('sums total queued attachment size', () {
+    final message = PendingMessage(
+      id: 'message',
+      text: '',
+      createdAt: DateTime.utc(2026),
+      attachments: const [
+        PendingAttachment(
+          id: 'one',
+          name: 'one.png',
+          mime: 'image/png',
+          size: 10,
+        ),
+        PendingAttachment(
+          id: 'two',
+          name: 'two.mp4',
+          mime: 'video/mp4',
+          size: 20,
+        ),
+      ],
+    );
+
+    expect(message.totalSize, 30);
+  });
+}
+

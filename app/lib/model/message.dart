@@ -1,0 +1,67 @@
+class Attachment {
+  const Attachment({
+    required this.id,
+    required this.name,
+    required this.mime,
+    required this.size,
+  });
+
+  final String id;
+  final String name;
+  final String mime;
+  final int size;
+
+  factory Attachment.fromJson(Map<String, dynamic> json) {
+    return Attachment(
+      id: json['id'] as String,
+      name: json['name'] as String,
+      mime: json['mime'] as String,
+      size: (json['size'] as num).toInt(),
+    );
+  }
+}
+
+class Message {
+  const Message({
+    required this.id,
+    required this.seq,
+    required this.text,
+    required this.attachments,
+    required this.createdAt,
+  });
+
+  final String id;
+  final int seq;
+  final String text;
+  final List<Attachment> attachments;
+  final DateTime createdAt;
+
+  factory Message.fromJson(Map<String, dynamic> json) {
+    return Message(
+      id: json['id'] as String,
+      seq: (json['seq'] as num).toInt(),
+      text: json['text'] as String,
+      attachments: (json['attachments'] as List<dynamic>)
+          .map((item) => Attachment.fromJson(item as Map<String, dynamic>))
+          .toList(growable: false),
+      createdAt: DateTime.parse(json['createdAt'] as String).toLocal(),
+    );
+  }
+}
+
+class MessagePage {
+  const MessagePage({required this.items, required this.hasMore});
+
+  final List<Message> items;
+  final bool hasMore;
+
+  factory MessagePage.fromJson(Map<String, dynamic> json) {
+    return MessagePage(
+      items: (json['items'] as List<dynamic>)
+          .map((item) => Message.fromJson(item as Map<String, dynamic>))
+          .toList(growable: false),
+      hasMore: json['hasMore'] as bool,
+    );
+  }
+}
+
