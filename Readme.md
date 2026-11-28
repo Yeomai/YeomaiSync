@@ -298,15 +298,15 @@ IPA 无签名，必须由使用者自行签名后才能真机安装。macOS 和 
 Actions → Build and Release → Run workflow
 ```
 
-工作流会从 `app/pubspec.yaml` 的 `version` 自动读取版本（忽略 `+` 后的构建号），并用于安装包文件名、服务端包名、Git tag 和 Release 标题。修改版本时只需修改 `app/pubspec.yaml`，当前版本为 `1.0.0`，Release 会发布以下包体：
+工作流会从 `app/pubspec.yaml` 的 `version` 自动读取版本（忽略 `+` 后的构建号），并用于安装包文件名、服务端包名、Git tag 和 Release 标题。修改版本时只需修改 `app/pubspec.yaml`，当前版本为 `1.0.3`，Release 会发布以下包体：
 
-- `YeomaiSync-1.0.0-android.apk`
-- `YeomaiSync-1.0.0-windows-x64-setup.exe`
-- `YeomaiSync-1.0.0-macos.dmg`
-- `YeomaiSync-1.0.0-ios-unsigned.ipa`
-- `YeomaiSync-1.0.0-server.tar.gz`
+- `YeomaiSync-1.0.3-android.apk`
+- `YeomaiSync-1.0.3-windows-x64-setup.exe`
+- `YeomaiSync-1.0.3-macos.dmg`
+- `YeomaiSync-1.0.3-ios-unsigned.ipa`
+- `YeomaiSync-1.0.3-server.tar.gz`
 
-服务端包面向 Linux x64 和 Node.js 24，已包含 `server/dist`、生产依赖、`app/build/web` 与 `deploy/`。在服务器执行 `tar -xzf YeomaiSync-1.0.0-server.tar.gz -C /www/wwwroot` 后会得到 `YeomaiSync/` 目录，不需要再运行 npm 构建。首次部署将 `server/.env.example` 复制为 `server/.env` 并填写实际配置，再执行 `npm run account -- set owner` 初始化账号。
+服务端包面向 Linux x64 和 Node.js 24，已包含 `server/dist`、生产依赖、`app/build/web` 与 `deploy/`。在服务器执行 `tar -xzf YeomaiSync-1.0.3-server.tar.gz -C /www/wwwroot` 后会得到 `YeomaiSync/` 目录，不需要再运行 npm 构建。首次部署将 `server/.env.example` 复制为 `server/.env` 并填写实际配置，再执行 `npm run account -- set owner` 初始化账号。
 
 #### Android 签名说明
 
