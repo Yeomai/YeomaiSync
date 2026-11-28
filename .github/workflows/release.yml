@@ -21,7 +21,7 @@ jobs:
     outputs:
       app: ${{ steps.read.outputs.app }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Read version from pubspec.yaml
         id: read
         shell: bash
@@ -38,17 +38,19 @@ jobs:
     needs: version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: npm
           cache-dependency-path: server/package-lock.json
+      - name: Install Flutter Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libx11-dev libxi-dev
       - name: Check server
         working-directory: server
         run: |
@@ -69,8 +71,8 @@ jobs:
     env:
       APP_VERSION: ${{ needs.version.outputs.app }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -87,7 +89,7 @@ jobs:
           mkdir -p ../artifacts
           cp build/app/outputs/flutter-apk/app-release.apk \
             "../artifacts/YeomaiSync-${APP_VERSION}-android.apk"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android
           path: artifacts/YeomaiSync-*-android.apk
@@ -100,7 +102,7 @@ jobs:
     env:
       APP_VERSION: ${{ needs.version.outputs.app }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -118,7 +120,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path (Join-Path $env:GITHUB_WORKSPACE "artifacts") | Out-Null
           $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
           & $iscc "/O$env:GITHUB_WORKSPACE\artifacts" "/DMyAppVersion=$env:APP_VERSION" "windows\installer.iss"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: artifacts/YeomaiSync-*-windows-x64-setup.exe
@@ -131,7 +133,7 @@ jobs:
     env:
       APP_VERSION: ${{ needs.version.outputs.app }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -151,7 +153,7 @@ jobs:
             -format UDZO \
             "../artifacts/YeomaiSync-${APP_VERSION}-macos.dmg"
           lipo -archs "$app_path/Contents/MacOS/yeomai_sync"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: artifacts/YeomaiSync-*-macos.dmg
@@ -164,17 +166,19 @@ jobs:
     env:
       APP_VERSION: ${{ needs.version.outputs.app }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: npm
           cache-dependency-path: server/package-lock.json
+      - name: Install Flutter Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libx11-dev libxi-dev
       - name: Build server bundle
         run: |
           npm --prefix server ci
@@ -201,7 +205,7 @@ jobs:
             echo "Server bundle contains local secrets or data" >&2
             exit 1
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: server
           path: artifacts/YeomaiSync-*-server.tar.gz
@@ -214,7 +218,7 @@ jobs:
     env:
       APP_VERSION: ${{ needs.version.outputs.app }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -235,7 +239,7 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent \
             "$payload/Payload" \
             "../artifacts/YeomaiSync-${APP_VERSION}-ios-unsigned.ipa"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ios
           path: artifacts/YeomaiSync-*-ios-unsigned.ipa
@@ -246,12 +250,12 @@ jobs:
     needs: [version, android, windows, macos, server, ios]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
       - name: Publish v${{ needs.version.outputs.app }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ needs.version.outputs.app }}
           name: YeomaiSync v${{ needs.version.outputs.app }}
