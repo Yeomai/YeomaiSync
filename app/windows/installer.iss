@@ -9,7 +9,7 @@
 AppId={{2D84011E-7954-45E4-9FAE-35DB55C567F4}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-Publisher={#MyAppPublisher}
+AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 OutputDir=..\..\artifacts
