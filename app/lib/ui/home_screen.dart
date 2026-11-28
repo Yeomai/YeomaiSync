@@ -289,6 +289,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           imageUrl: ref.read(syncControllerProvider.notifier).fileUrl,
           imageHeaders: ref.read(syncControllerProvider.notifier).mediaHeaders,
           downloadProgressFor: (id) => state.downloadProgress[id],
+          isDownloaded: (id) => state.downloadedAttachments.contains(id),
         ),
       ),
     ];
@@ -1176,6 +1177,7 @@ class _MessageCard extends StatefulWidget {
     required this.imageUrl,
     required this.imageHeaders,
     required this.downloadProgressFor,
+    required this.isDownloaded,
   });
 
   final Message message;
@@ -1185,6 +1187,7 @@ class _MessageCard extends StatefulWidget {
   final String Function(Attachment) imageUrl;
   final Map<String, String> imageHeaders;
   final double? Function(String) downloadProgressFor;
+  final bool Function(String) isDownloaded;
 
   @override
   State<_MessageCard> createState() => _MessageCardState();
@@ -1251,6 +1254,7 @@ class _MessageCardState extends State<_MessageCard> {
                         : null,
                     thumbnailHeaders: widget.imageHeaders,
                     progress: widget.downloadProgressFor(attachment.id),
+                    downloaded: widget.isDownloaded(attachment.id),
                     onOpen: () => widget.onOpenAttachment(attachment),
                     onPreview: () => widget.onPreviewImage(attachment),
                   ),
@@ -1367,6 +1371,7 @@ class _AttachmentCard extends StatelessWidget {
     required this.thumbnailUrl,
     required this.thumbnailHeaders,
     required this.progress,
+    required this.downloaded,
     required this.onOpen,
     required this.onPreview,
   });
@@ -1375,6 +1380,7 @@ class _AttachmentCard extends StatelessWidget {
   final String? thumbnailUrl;
   final Map<String, String> thumbnailHeaders;
   final double? progress;
+  final bool downloaded;
   final VoidCallback onOpen;
   final Future<Uint8List> Function() onPreview;
 
@@ -1402,6 +1408,14 @@ class _AttachmentCard extends StatelessWidget {
         : video
         ? '视频'
         : '文件';
+    final desktop =
+        !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.macOS ||
+            defaultTargetPlatform == TargetPlatform.windows ||
+            defaultTargetPlatform == TargetPlatform.linux);
+    final actionLabel = downloaded
+        ? (desktop ? '打开文件所在文件夹' : '查看文件')
+        : '下载原文件';
     return Stack(
       children: [
         Container(
@@ -1487,10 +1501,14 @@ class _AttachmentCard extends StatelessWidget {
           bottom: 0,
           child: Center(
             child: IconButton(
-              tooltip: '下载原文件',
+              tooltip: actionLabel,
               onPressed: progress == null ? onOpen : null,
               icon: progress == null
-                  ? const Icon(Icons.download_rounded)
+                  ? Icon(
+                      downloaded
+                          ? Icons.visibility_outlined
+                          : Icons.download_rounded,
+                    )
                   : SizedBox.square(
                       dimension: 18,
                       child: CircularProgressIndicator(

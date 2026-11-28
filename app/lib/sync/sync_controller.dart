@@ -32,6 +32,7 @@ class SyncState {
     this.pendingStatus = const {},
     this.pendingErrors = const {},
     this.downloadProgress = const {},
+    this.downloadedAttachments = const {},
     this.connection = ConnectionStatus.offline,
     this.loading = false,
     this.loadingMore = false,
@@ -48,6 +49,7 @@ class SyncState {
   final Map<String, PendingStatus> pendingStatus;
   final Map<String, String> pendingErrors;
   final Map<String, double> downloadProgress;
+  final Set<String> downloadedAttachments;
   final ConnectionStatus connection;
   final bool loading;
   final bool loadingMore;
@@ -66,6 +68,7 @@ class SyncState {
     Map<String, PendingStatus>? pendingStatus,
     Map<String, String>? pendingErrors,
     Map<String, double>? downloadProgress,
+    Set<String>? downloadedAttachments,
     ConnectionStatus? connection,
     bool? loading,
     bool? loadingMore,
@@ -83,6 +86,8 @@ class SyncState {
       pendingStatus: pendingStatus ?? this.pendingStatus,
       pendingErrors: pendingErrors ?? this.pendingErrors,
       downloadProgress: downloadProgress ?? this.downloadProgress,
+      downloadedAttachments:
+          downloadedAttachments ?? this.downloadedAttachments,
       connection: connection ?? this.connection,
       loading: loading ?? this.loading,
       loadingMore: loadingMore ?? this.loadingMore,
@@ -218,6 +223,8 @@ class SyncController extends Notifier<SyncState> {
       loggedIn: false,
       username: null,
       messages: const [],
+      downloadedAttachments: const {},
+      downloadProgress: const {},
       connection: ConnectionStatus.offline,
       clearError: true,
     );
@@ -256,6 +263,7 @@ class SyncController extends Notifier<SyncState> {
 
   Future<void> resume() async {
     if (!state.loggedIn) return;
+    await _refreshDownloadedAttachments();
     await _refreshLatest();
     if (_socket == null) {
       _connect();
@@ -268,6 +276,23 @@ class SyncController extends Notifier<SyncState> {
 
   Map<String, String> get mediaHeaders => _api.mediaHeaders;
 
+  Future<void> _refreshDownloadedAttachments() async {
+    final attachments = state.messages
+        .expand((message) => message.attachments)
+        .toList(growable: false);
+    try {
+      final downloaded = await files.downloadedAttachmentIds(
+        attachments,
+        state.downloadedAttachments,
+      );
+      if (!_disposed) {
+        state = state.copyWith(downloadedAttachments: downloaded);
+      }
+    } catch (error) {
+      debugPrint('Failed to refresh downloaded attachments: $error');
+    }
+  }
+
   Future<void> _refreshLatest({bool showLoading = false}) async {
     if (!state.loggedIn) return;
     if (showLoading) state = state.copyWith(loading: true);
@@ -279,6 +304,7 @@ class SyncController extends Notifier<SyncState> {
         hasMore: messages.isNotEmpty,
         clearError: true,
       );
+      await _refreshDownloadedAttachments();
     } catch (error) {
       state = state.copyWith(loading: false, error: _messageFor(error));
       if (error is ApiException && error.isUnauthorized) _expireSession();
@@ -300,6 +326,7 @@ class SyncController extends Notifier<SyncState> {
         hasMore: page.hasMore,
         loadingMore: false,
       );
+      await _refreshDownloadedAttachments();
     } catch (error) {
       state = state.copyWith(loadingMore: false, error: _messageFor(error));
     }
@@ -355,7 +382,10 @@ class SyncController extends Notifier<SyncState> {
         case 'session.revoked':
           _expireSession();
         case 'messages.cleared':
-          state = state.copyWith(messages: const []);
+          state = state.copyWith(
+            messages: const [],
+            downloadedAttachments: const {},
+          );
       }
     } catch (_) {
       // Ignore malformed realtime frames and keep the connection alive.
@@ -368,6 +398,7 @@ class SyncController extends Notifier<SyncState> {
       message.id: message,
     }.values.toList()..sort((a, b) => a.seq.compareTo(b.seq));
     state = state.copyWith(messages: messages);
+    unawaited(_refreshDownloadedAttachments());
   }
 
   void _socketLost() {
@@ -621,6 +652,7 @@ class SyncController extends Notifier<SyncState> {
             .where((message) => message.id != id)
             .toList(growable: false),
       );
+      unawaited(_refreshDownloadedAttachments());
     } catch (error) {
       state = state.copyWith(error: _messageFor(error));
     }
@@ -629,7 +661,11 @@ class SyncController extends Notifier<SyncState> {
   Future<String?> clearAllMessages() async {
     try {
       await _api.clearAllMessages();
-      state = state.copyWith(messages: const [], hasMore: false);
+      state = state.copyWith(
+        messages: const [],
+        hasMore: false,
+        downloadedAttachments: const {},
+      );
       return null;
     } catch (error) {
       return _messageFor(error);
@@ -649,6 +685,34 @@ class SyncController extends Notifier<SyncState> {
 
   Future<void> openAttachment(Attachment attachment) async {
     if (state.downloadProgress.containsKey(attachment.id)) return;
+    if (kIsWeb) {
+      try {
+        if (state.downloadedAttachments.contains(attachment.id)) {
+          await files.openDownloadedAttachment(_api, attachment);
+        } else {
+          await files.openAttachment(_api, attachment);
+          _setAttachmentDownloaded(attachment.id, true);
+        }
+      } catch (error) {
+        state = state.copyWith(error: _messageFor(error));
+      }
+      return;
+    }
+    try {
+      final downloaded = await files.downloadedAttachmentIds([
+        attachment,
+      ], state.downloadedAttachments);
+      if (downloaded.contains(attachment.id)) {
+        _setAttachmentDownloaded(attachment.id, true);
+        await files.openDownloadedAttachment(_api, attachment);
+        return;
+      }
+      _setAttachmentDownloaded(attachment.id, false);
+    } catch (error) {
+      _setAttachmentDownloaded(attachment.id, false);
+      state = state.copyWith(error: _messageFor(error));
+      return;
+    }
     _updateDownload(attachment.id, 0);
     try {
       await files.openAttachment(
@@ -658,10 +722,22 @@ class SyncController extends Notifier<SyncState> {
           if (total > 0) _updateDownload(attachment.id, received / total);
         },
       );
+      _setAttachmentDownloaded(attachment.id, true);
     } catch (error) {
+      if (error is ApiException && error.code == 'local_file_missing') {
+        _setAttachmentDownloaded(attachment.id, false);
+      }
       state = state.copyWith(error: _messageFor(error));
     } finally {
       _updateDownload(attachment.id, null);
+    }
+  }
+
+  void _setAttachmentDownloaded(String id, bool downloaded) {
+    final values = Set<String>.of(state.downloadedAttachments);
+    final changed = downloaded ? values.add(id) : values.remove(id);
+    if (changed) {
+      state = state.copyWith(downloadedAttachments: values);
     }
   }
 
@@ -686,6 +762,8 @@ class SyncController extends Notifier<SyncState> {
       loggedIn: false,
       username: null,
       messages: const [],
+      downloadedAttachments: const {},
+      downloadProgress: const {},
       connection: ConnectionStatus.offline,
       error: '登录已过期，请重新登录；待发送内容仍保留',
     );

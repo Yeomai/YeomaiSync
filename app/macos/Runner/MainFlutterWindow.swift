@@ -4,6 +4,7 @@ import ServiceManagement
 
 class MainFlutterWindow: NSWindow {
   private var startupChannel: FlutterMethodChannel?
+  private var fileChannel: FlutterMethodChannel?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -52,6 +53,40 @@ class MainFlutterWindow: NSWindow {
             )
           )
         }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+
+    fileChannel = FlutterMethodChannel(
+      name: "site.yeomai.yeomaiSync/files",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    fileChannel?.setMethodCallHandler { call, result in
+      guard
+        let arguments = call.arguments as? [String: Any],
+        let path = arguments["path"] as? String
+      else {
+        result(FlutterError(code: "invalid_argument", message: nil, details: nil))
+        return
+      }
+      let url = URL(fileURLWithPath: path)
+      guard FileManager.default.fileExists(atPath: path) else {
+        result(
+          FlutterError(
+            code: "local_file_missing",
+            message: "本地文件已被清理，请重新下载",
+            details: nil
+          )
+        )
+        return
+      }
+      switch call.method {
+      case "openFile":
+        result(NSWorkspace.shared.open(url))
+      case "revealInFinder":
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+        result(true)
       default:
         result(FlutterMethodNotImplemented)
       }
