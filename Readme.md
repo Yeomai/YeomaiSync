@@ -30,7 +30,7 @@ Windows / macOS / iOS / Android / Web
                   SQLite + 媒体目录
 ```
 
-- 客户端：Flutter 3.47+、Material 3、Riverpod、Dio、`web_socket_channel`。
+- 客户端：Flutter 3.50.1、Material 3、Riverpod、Dio、`web_socket_channel`。
 - 拉取、上传、删除：HTTPS JSON/Raw 请求。
 - 实时通知：原生 WebSocket，不使用 Socket.IO 或推送服务。
 - 服务端：Node.js 24、TypeScript、Fastify、Node 内置 `node:sqlite`。
