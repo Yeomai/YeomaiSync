@@ -35,7 +35,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     port: overrides.port ?? integer("PORT", 2501),
     dataDir,
     publicOrigin:
-      overrides.publicOrigin ?? process.env.PUBLIC_ORIGIN ?? "http://localhost:2501",
+      overrides.publicOrigin ?? process.env.PUBLIC_ORIGIN ?? "http://127.0.0.1:2501",
     trustProxy:
       overrides.trustProxy ??
       (process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true"),
