@@ -89,6 +89,7 @@ class IoQueueStore implements QueueStore {
       text: message.text,
       createdAt: message.createdAt,
       attachments: attachments,
+      failureCount: message.failureCount,
     );
   }
 
@@ -97,7 +98,11 @@ class IoQueueStore implements QueueStore {
     await _ensureOpen();
     _db.execute(
       'INSERT OR REPLACE INTO pending (id, payload, created_at) VALUES (?, ?, ?)',
-      [message.id, jsonEncode(_messageToMap(message)), message.createdAt.toIso8601String()],
+      [
+        message.id,
+        jsonEncode(_messageToMap(message)),
+        message.createdAt.toIso8601String(),
+      ],
     );
   }
 
@@ -128,6 +133,7 @@ class IoQueueStore implements QueueStore {
       'id': message.id,
       'text': message.text,
       'createdAt': message.createdAt.toIso8601String(),
+      'failureCount': message.failureCount,
       'attachments': message.attachments
           .map(
             (attachment) => {
@@ -147,6 +153,7 @@ class IoQueueStore implements QueueStore {
       id: map['id'] as String,
       text: map['text'] as String,
       createdAt: DateTime.parse(map['createdAt'] as String),
+      failureCount: (map['failureCount'] as num?)?.toInt() ?? 0,
       attachments: (map['attachments'] as List<dynamic>)
           .map((item) {
             final attachment = item as Map<String, dynamic>;
@@ -164,4 +171,3 @@ class IoQueueStore implements QueueStore {
 }
 
 QueueStore createQueueStore() => IoQueueStore();
-

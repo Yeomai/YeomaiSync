@@ -57,13 +57,48 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     }
   }
 
-  Future<void> _pickFiles() async {
+  Future<void> _chooseFiles() async {
+    final mobile =
+        !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS);
+    if (!mobile) {
+      await _pickFiles();
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    final type = await showModalBottomSheet<FileType>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('图片 / 视频'),
+              subtitle: const Text('从照片中选择'),
+              onTap: () => Navigator.pop(context, FileType.media),
+            ),
+            ListTile(
+              leading: const Icon(Icons.folder_open_rounded),
+              title: const Text('所有文件'),
+              subtitle: const Text('支持任意类型文件'),
+              onTap: () => Navigator.pop(context, FileType.any),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (type != null) await _pickFiles(type);
+  }
+
+  Future<void> _pickFiles([FileType type = FileType.any]) async {
     if (_picking) return;
     setState(() => _picking = true);
     try {
-      final result = await FilePicker.pickFiles(
-        type: FileType.any,
-      );
+      final result = await FilePicker.pickFiles(type: type);
       if (result.isEmpty) return;
       final files = <PickedFile>[];
       for (final file in result) {
@@ -78,8 +113,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           ),
         );
       }
+      if (!mounted) return;
+      final skipped = files.where((file) => file.size == 0).toList();
+      if (skipped.isNotEmpty) {
+        _showError(skippedZeroByteMessage(skipped.map((file) => file.name)));
+      }
       setState(() {
-        _selectedFiles.addAll(files);
+        _selectedFiles.addAll(files.where((file) => file.size > 0));
       });
     } finally {
       if (mounted) setState(() => _picking = false);
@@ -208,18 +248,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final state = ref.watch(syncControllerProvider);
     final themeMode = ref.watch(themeModeProvider);
     final startup = ref.watch(startupProvider);
-    ref.listen<String?>(
-      syncControllerProvider.select((value) => value.error),
-      (previous, next) {
-        if (next != null && next != previous) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted) return;
-            _showError(next);
-            ref.read(syncControllerProvider.notifier).clearError();
-          });
-        }
-      },
-    );
+    ref.listen<String?>(syncControllerProvider.select((value) => value.error), (
+      previous,
+      next,
+    ) {
+      if (next != null && next != previous) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _showError(next);
+          ref.read(syncControllerProvider.notifier).clearError();
+        });
+      }
+    });
     final entries = <Widget>[
       ...state.pending.reversed.map(
         (pending) => _PendingCard(
@@ -227,10 +267,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           pending: pending,
           status: state.pendingStatus[pending.id] ?? PendingStatus.queued,
           error: state.pendingErrors[pending.id],
-          onRetry: () =>
-              ref.read(syncControllerProvider.notifier).retryPending(pending.id),
-          onRemove: () =>
-              ref.read(syncControllerProvider.notifier).removePending(pending.id),
+          onRetry: () => ref
+              .read(syncControllerProvider.notifier)
+              .retryPending(pending.id),
+          onRemove: () => ref
+              .read(syncControllerProvider.notifier)
+              .removePending(pending.id),
         ),
       ),
       ...state.messages.reversed.map(
@@ -240,10 +282,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           onOpenAttachment: (attachment) => ref
               .read(syncControllerProvider.notifier)
               .openAttachment(attachment),
+          onPreviewImage: (attachment) => ref
+              .read(syncControllerProvider.notifier)
+              .previewImage(attachment),
           onDelete: () => _deleteMessage(message),
           imageUrl: ref.read(syncControllerProvider.notifier).fileUrl,
           imageHeaders: ref.read(syncControllerProvider.notifier).mediaHeaders,
           downloadProgressFor: (id) => state.downloadProgress[id],
+          isDownloaded: (id) => state.downloadedAttachments.contains(id),
         ),
       ),
     ];
@@ -300,7 +346,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                                         )
                                       : TextButton(
                                           onPressed: ref
-                                              .read(syncControllerProvider.notifier)
+                                              .read(
+                                                syncControllerProvider.notifier,
+                                              )
                                               .loadOlder,
                                           child: const Text('加载更早记录'),
                                         ),
@@ -315,7 +363,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   files: _selectedFiles,
                   picking: _picking,
                   online: state.online,
-                  onPickFiles: _pickFiles,
+                  onPickFiles: _chooseFiles,
                   onRemoveFile: (file) =>
                       setState(() => _selectedFiles.remove(file)),
                   onSend: _send,
@@ -561,9 +609,7 @@ class _LoginDevicesDialogState extends ConsumerState<_LoginDevicesDialog> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('退出该设备？'),
-        content: Text(
-          '${session.deviceName ?? '该设备'} 会立即退出登录，并需要重新输入账号密码。',
-        ),
+        content: Text('${session.deviceName ?? '该设备'} 会立即退出登录，并需要重新输入账号密码。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -888,8 +934,8 @@ class _AccountSettingsDialogState
                   controller: _confirmPassword,
                   obscureText: true,
                   decoration: const InputDecoration(labelText: '确认新密码'),
-                  validator: (value) => _newPassword.text.isNotEmpty &&
-                          value != _newPassword.text
+                  validator: (value) =>
+                      _newPassword.text.isNotEmpty && value != _newPassword.text
                       ? '两次输入的新密码不一致'
                       : null,
                   onFieldSubmitted: (_) => _save(),
@@ -989,16 +1035,9 @@ class _EmptyState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.inbox_outlined,
-              size: 54,
-              color: scheme.outline,
-            ),
+            Icon(Icons.inbox_outlined, size: 54, color: scheme.outline),
             const SizedBox(height: 12),
-            Text(
-              '还没有同步内容',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
+            Text('还没有同步内容', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 4),
             Text(
               '输入文字或选择任意文件后发送',
@@ -1056,10 +1095,7 @@ class _Composer extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        avatar: Icon(
-                          _attachmentIcon(file.name),
-                          size: 18,
-                        ),
+                        avatar: Icon(_attachmentIcon(file.name), size: 18),
                         onDeleted: () => onRemoveFile(file),
                       ),
                     )
@@ -1121,14 +1157,9 @@ class _Composer extends StatelessWidget {
           ),
           const SizedBox(height: 7),
           Text(
-            online
-                ? '支持任意类型文件，最多 4 个，单文件 50 MB'
-                : '当前离线，发送内容会保存在本机并自动重试',
+            online ? '支持任意类型文件，最多 4 个，单文件 50 MB' : '当前离线，发送内容会保存在本机并自动重试',
             textAlign: TextAlign.center,
-            style: TextStyle(
-              color: scheme.onSurfaceVariant,
-              fontSize: 11,
-            ),
+            style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11),
           ),
         ],
       ),
@@ -1141,18 +1172,22 @@ class _MessageCard extends StatefulWidget {
     super.key,
     required this.message,
     required this.onOpenAttachment,
+    required this.onPreviewImage,
     required this.onDelete,
     required this.imageUrl,
     required this.imageHeaders,
     required this.downloadProgressFor,
+    required this.isDownloaded,
   });
 
   final Message message;
   final ValueChanged<Attachment> onOpenAttachment;
+  final Future<Uint8List> Function(Attachment) onPreviewImage;
   final VoidCallback onDelete;
   final String Function(Attachment) imageUrl;
   final Map<String, String> imageHeaders;
   final double? Function(String) downloadProgressFor;
+  final bool Function(String) isDownloaded;
 
   @override
   State<_MessageCard> createState() => _MessageCardState();
@@ -1219,7 +1254,9 @@ class _MessageCardState extends State<_MessageCard> {
                         : null,
                     thumbnailHeaders: widget.imageHeaders,
                     progress: widget.downloadProgressFor(attachment.id),
+                    downloaded: widget.isDownloaded(attachment.id),
                     onOpen: () => widget.onOpenAttachment(attachment),
+                    onPreview: () => widget.onPreviewImage(attachment),
                   ),
                 ),
               ),
@@ -1278,10 +1315,7 @@ class _TextCardState extends State<_TextCard> {
       ..showSnackBar(
         SnackBar(
           width: _snackBarWidth(context),
-          content: const Text(
-            '已复制文字',
-            textAlign: TextAlign.center,
-          ),
+          content: const Text('已复制文字', textAlign: TextAlign.center),
           duration: const Duration(seconds: 2),
         ),
       );
@@ -1337,14 +1371,27 @@ class _AttachmentCard extends StatelessWidget {
     required this.thumbnailUrl,
     required this.thumbnailHeaders,
     required this.progress,
+    required this.downloaded,
     required this.onOpen,
+    required this.onPreview,
   });
 
   final Attachment attachment;
   final String? thumbnailUrl;
   final Map<String, String> thumbnailHeaders;
   final double? progress;
+  final bool downloaded;
   final VoidCallback onOpen;
+  final Future<Uint8List> Function() onPreview;
+
+  void _previewImage(BuildContext context) {
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black,
+      builder: (context) =>
+          _ImagePreviewDialog(name: attachment.name, load: onPreview),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1361,6 +1408,14 @@ class _AttachmentCard extends StatelessWidget {
         : video
         ? '视频'
         : '文件';
+    final desktop =
+        !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.macOS ||
+            defaultTargetPlatform == TargetPlatform.windows ||
+            defaultTargetPlatform == TargetPlatform.linux);
+    final actionLabel = downloaded
+        ? (desktop ? '打开文件所在文件夹' : '查看文件')
+        : '下载原文件';
     return Stack(
       children: [
         Container(
@@ -1372,30 +1427,48 @@ class _AttachmentCard extends StatelessWidget {
           ),
           child: Row(
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: SizedBox.square(
-                  dimension: 54,
-                  child: thumbnailUrl == null
-                      ? ColoredBox(
-                          color: scheme.primaryContainer,
-                          child: Icon(icon, color: scheme.onPrimaryContainer),
-                        )
-                      : Image.network(
-                          thumbnailUrl!,
-                          headers: thumbnailHeaders,
-                          fit: BoxFit.cover,
-                          cacheWidth: 160,
-                          semanticLabel: attachment.name,
-                          errorBuilder: (context, error, stackTrace) =>
-                              ColoredBox(
+              Semantics(
+                button: image && thumbnailUrl != null,
+                label: image && thumbnailUrl != null
+                    ? '预览图片 ${attachment.name}'
+                    : null,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: image && thumbnailUrl != null
+                      ? () => _previewImage(context)
+                      : null,
+                  child: Tooltip(
+                    message: image && thumbnailUrl != null ? '预览图片' : label,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: SizedBox.square(
+                        dimension: 54,
+                        child: thumbnailUrl == null
+                            ? ColoredBox(
                                 color: scheme.primaryContainer,
                                 child: Icon(
-                                  Icons.image_outlined,
+                                  icon,
                                   color: scheme.onPrimaryContainer,
                                 ),
+                              )
+                            : Image.network(
+                                thumbnailUrl!,
+                                headers: thumbnailHeaders,
+                                fit: BoxFit.cover,
+                                cacheWidth: 160,
+                                semanticLabel: attachment.name,
+                                errorBuilder: (context, error, stackTrace) =>
+                                    ColoredBox(
+                                      color: scheme.primaryContainer,
+                                      child: Icon(
+                                        Icons.image_outlined,
+                                        color: scheme.onPrimaryContainer,
+                                      ),
+                                    ),
                               ),
-                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
               const SizedBox(width: 11),
@@ -1428,10 +1501,14 @@ class _AttachmentCard extends StatelessWidget {
           bottom: 0,
           child: Center(
             child: IconButton(
-              tooltip: '下载原文件',
+              tooltip: actionLabel,
               onPressed: progress == null ? onOpen : null,
               icon: progress == null
-                  ? const Icon(Icons.download_rounded)
+                  ? Icon(
+                      downloaded
+                          ? Icons.visibility_outlined
+                          : Icons.download_rounded,
+                    )
                   : SizedBox.square(
                       dimension: 18,
                       child: CircularProgressIndicator(
@@ -1443,6 +1520,99 @@ class _AttachmentCard extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _ImagePreviewDialog extends StatefulWidget {
+  const _ImagePreviewDialog({required this.name, required this.load});
+
+  final String name;
+  final Future<Uint8List> Function() load;
+
+  @override
+  State<_ImagePreviewDialog> createState() => _ImagePreviewDialogState();
+}
+
+class _ImagePreviewDialogState extends State<_ImagePreviewDialog> {
+  MemoryImage? _provider;
+  late final Future<MemoryImage> _image;
+
+  @override
+  void initState() {
+    super.initState();
+    _image = widget.load().then((bytes) {
+      final provider = MemoryImage(bytes);
+      if (mounted) _provider = provider;
+      return provider;
+    });
+  }
+
+  @override
+  void dispose() {
+    final provider = _provider;
+    if (provider != null) {
+      PaintingBinding.instance.imageCache.evict(provider);
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog.fullscreen(
+      backgroundColor: Colors.black,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: FutureBuilder<MemoryImage>(
+              future: _image,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState != ConnectionState.done) {
+                  return const Center(
+                    child: CircularProgressIndicator(color: Colors.white),
+                  );
+                }
+                if (snapshot.hasError || snapshot.data == null) {
+                  return const Center(
+                    child: Text(
+                      '图片加载失败',
+                      style: TextStyle(color: Colors.white),
+                    ),
+                  );
+                }
+                return InteractiveViewer(
+                  minScale: 0.5,
+                  maxScale: 4,
+                  child: Center(
+                    child: Image(
+                      image: snapshot.data!,
+                      fit: BoxFit.contain,
+                      semanticLabel: widget.name,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          SafeArea(
+            child: Align(
+              alignment: Alignment.topRight,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: IconButton(
+                  tooltip: '关闭预览',
+                  style: IconButton.styleFrom(
+                    backgroundColor: Colors.black54,
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1470,6 +1640,7 @@ class _PendingCard extends StatelessWidget {
       PendingStatus.queued => '待发送',
       PendingStatus.uploading => '同步中',
       PendingStatus.failed => '发送失败',
+      PendingStatus.skipped => '已跳过',
     };
     return Align(
       alignment: Alignment.centerRight,
@@ -1511,14 +1682,17 @@ class _PendingCard extends StatelessWidget {
                 Text(
                   error ?? label,
                   style: TextStyle(
-                    color: status == PendingStatus.failed
+                    color:
+                        status == PendingStatus.failed ||
+                            status == PendingStatus.skipped
                         ? scheme.error
                         : scheme.onPrimaryContainer,
                     fontSize: 12,
                   ),
                 ),
                 const Spacer(),
-                if (status == PendingStatus.failed)
+                if (status == PendingStatus.failed ||
+                    status == PendingStatus.skipped)
                   TextButton(onPressed: onRetry, child: const Text('重试')),
                 IconButton(
                   tooltip: '删除待发送内容',
@@ -1536,14 +1710,28 @@ class _PendingCard extends StatelessWidget {
 
 bool _isVideo(String name) {
   final lower = name.toLowerCase();
-  return const ['.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v']
-      .any(lower.endsWith);
+  return const [
+    '.mp4',
+    '.mov',
+    '.webm',
+    '.mkv',
+    '.avi',
+    '.m4v',
+  ].any(lower.endsWith);
 }
 
 bool _isImage(String name) {
   final lower = name.toLowerCase();
-  return const ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.heic', '.heif', '.avif']
-      .any(lower.endsWith);
+  return const [
+    '.png',
+    '.jpg',
+    '.jpeg',
+    '.gif',
+    '.webp',
+    '.heic',
+    '.heif',
+    '.avif',
+  ].any(lower.endsWith);
 }
 
 IconData _attachmentIcon(String name) {
@@ -1564,4 +1752,3 @@ double _snackBarWidth(BuildContext context) {
   final availableWidth = MediaQuery.sizeOf(context).width - 32;
   return availableWidth < 360 ? availableWidth : 360;
 }
-

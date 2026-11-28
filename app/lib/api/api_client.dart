@@ -273,14 +273,17 @@ class ApiClient {
     }
   }
 
-  Future<Message> createMessage(PendingMessage pending) async {
+  Future<Message> createMessage(
+    PendingMessage pending,
+    List<PendingAttachment> attachments,
+  ) async {
     try {
       final response = await _dio.post<Map<String, dynamic>>(
         '/api/v1/messages',
         data: {
           'id': pending.id,
           'text': pending.text,
-          'attachmentIds': pending.attachments
+          'attachmentIds': attachments
               .map((attachment) => attachment.id)
               .toList(growable: false),
         },
@@ -366,4 +369,3 @@ class ApiClient {
 
   Map<String, String> get mediaHeaders => _authHeaders();
 }
-

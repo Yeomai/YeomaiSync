@@ -42,18 +42,14 @@ class WebQueueStore implements QueueStore {
   @override
   Future<void> save(PendingMessage message) async {
     final db = await _open();
-    final store = db
-        .transaction(_store, 'readwrite')
-        .objectStore(_store);
+    final store = db.transaction(_store, 'readwrite').objectStore(_store);
     await store.put(_toMap(message));
   }
 
   @override
   Future<void> remove(String id) async {
     final db = await _open();
-    final store = db
-        .transaction(_store, 'readwrite')
-        .objectStore(_store);
+    final store = db.transaction(_store, 'readwrite').objectStore(_store);
     await store.delete(id);
   }
 
@@ -62,6 +58,7 @@ class WebQueueStore implements QueueStore {
       'id': message.id,
       'text': message.text,
       'createdAt': message.createdAt.toIso8601String(),
+      'failureCount': message.failureCount,
       'attachments': message.attachments
           .map(
             (attachment) => {
@@ -81,6 +78,7 @@ class WebQueueStore implements QueueStore {
       id: map['id'] as String,
       text: map['text'] as String,
       createdAt: DateTime.parse(map['createdAt'] as String),
+      failureCount: (map['failureCount'] as num?)?.toInt() ?? 0,
       attachments: (map['attachments'] as List<dynamic>)
           .map((value) {
             final attachment = Map<String, dynamic>.from(value as Map);
@@ -104,4 +102,3 @@ class WebQueueStore implements QueueStore {
 }
 
 QueueStore createQueueStore() => WebQueueStore();
-

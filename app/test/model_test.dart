@@ -53,5 +53,21 @@ void main() {
 
     expect(message.totalSize, 30);
   });
-}
 
+  test('marks a pending message exhausted after three failures', () {
+    final message = PendingMessage(
+      id: 'message',
+      text: '',
+      createdAt: DateTime.utc(2026),
+      attachments: const [],
+    );
+
+    expect(message.retryExhausted, isFalse);
+    expect(message.copyWith(failureCount: 2).retryExhausted, isFalse);
+    expect(message.copyWith(failureCount: 3).retryExhausted, isTrue);
+    expect(
+      skippedZeroByteMessage(['empty.txt', 'empty.db']),
+      '已跳过 2 个 0 KB 文件：empty.txt、empty.db',
+    );
+  });
+}

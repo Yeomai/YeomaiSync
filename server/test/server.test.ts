@@ -201,6 +201,15 @@ test("rejects an oversized upload", async () => {
   assert.equal(response.status, 413);
 });
 
+test("rejects an empty upload", async () => {
+  const response = await upload(randomUUID(), Buffer.alloc(0), "empty.bin");
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), {
+    code: "empty_file",
+    message: "附件内容为空",
+  });
+});
+
 test("accepts arbitrary files but serves unknown types as attachments", async () => {
   const uploadId = randomUUID();
   const response = await upload(
