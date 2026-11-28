@@ -57,13 +57,48 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     }
   }
 
-  Future<void> _pickFiles() async {
+  Future<void> _chooseFiles() async {
+    final mobile =
+        !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS);
+    if (!mobile) {
+      await _pickFiles();
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    final type = await showModalBottomSheet<FileType>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('图片 / 视频'),
+              subtitle: const Text('从照片中选择'),
+              onTap: () => Navigator.pop(context, FileType.media),
+            ),
+            ListTile(
+              leading: const Icon(Icons.folder_open_rounded),
+              title: const Text('所有文件'),
+              subtitle: const Text('支持任意类型文件'),
+              onTap: () => Navigator.pop(context, FileType.any),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (type != null) await _pickFiles(type);
+  }
+
+  Future<void> _pickFiles([FileType type = FileType.any]) async {
     if (_picking) return;
     setState(() => _picking = true);
     try {
-      final result = await FilePicker.pickFiles(
-        type: FileType.any,
-      );
+      final result = await FilePicker.pickFiles(type: type);
       if (result.isEmpty) return;
       final files = <PickedFile>[];
       for (final file in result) {
@@ -315,7 +350,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   files: _selectedFiles,
                   picking: _picking,
                   online: state.online,
-                  onPickFiles: _pickFiles,
+                  onPickFiles: _chooseFiles,
                   onRemoveFile: (file) =>
                       setState(() => _selectedFiles.remove(file)),
                   onSend: _send,
