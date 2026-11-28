@@ -1228,10 +1228,13 @@ class _MessageCardState extends State<_MessageCard> {
                     ),
                   ),
                   const Spacer(),
-                  IconButton(
-                    tooltip: '删除记录',
-                    onPressed: widget.onDelete,
-                    icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: IconButton(
+                      tooltip: '删除记录',
+                      onPressed: widget.onDelete,
+                      icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                    ),
                   ),
                 ],
               ),
