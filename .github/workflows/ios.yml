@@ -1,0 +1,71 @@
+name: Build iOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: client-ios
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: "3.47.8"
+
+jobs:
+  build:
+    name: iOS Unsigned IPA
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Read app version
+        id: version
+        shell: bash
+        run: |
+          app_version="$(awk '$1 == "version:" { split($2, parts, "+"); print parts[1]; exit }' app/pubspec.yaml)"
+          if [[ ! "$app_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid app version in app/pubspec.yaml: $app_version" >&2
+            exit 1
+          fi
+          echo "app=$app_version" >> "$GITHUB_OUTPUT"
+          echo "APP_VERSION=$app_version" >> "$GITHUB_ENV"
+      - name: Build unsigned IPA
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build ios --release --no-codesign
+          mkdir -p ../artifacts
+          payload="$(mktemp -d "${RUNNER_TEMP}/yeomai-ios.XXXXXX")"
+          trap 'rm -rf "$payload"' EXIT
+          mkdir -p "$payload/Payload"
+          ditto \
+            build/ios/iphoneos/Runner.app \
+            "$payload/Payload/Runner.app"
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$payload/Payload" \
+            "../artifacts/YeomaiSync-${APP_VERSION}-ios-unsigned.ipa"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: YeomaiSync-${{ steps.version.outputs.app }}-ios-unsigned
+          path: artifacts/YeomaiSync-*-ios-unsigned.ipa
+          if-no-files-found: error
+      - name: Publish or replace Release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ steps.version.outputs.app }}
+        run: |
+          tag="v$APP_VERSION"
+          gh release view "$tag" >/dev/null 2>&1 ||
+            gh release create "$tag" \
+              --target "$GITHUB_SHA" \
+              --title "YeomaiSync $tag" \
+              --generate-notes
+          gh release upload "$tag" \
+            "artifacts/YeomaiSync-${APP_VERSION}-ios-unsigned.ipa" \
+            --clobber

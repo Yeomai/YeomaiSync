@@ -1,0 +1,65 @@
+name: Build Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: client-windows
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: "3.47.8"
+
+jobs:
+  build:
+    name: Windows Installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Read app version
+        id: version
+        shell: pwsh
+        run: |
+          $line = Select-String -Path app/pubspec.yaml -Pattern '^version:\s*([0-9]+\.[0-9]+\.[0-9]+)(?:\+\d+)?$'
+          if (-not $line) {
+            throw "Invalid app version in app/pubspec.yaml"
+          }
+          $version = $line.Matches[0].Groups[1].Value
+          "app=$version" >> $env:GITHUB_OUTPUT
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+      - name: Build Windows installer
+        working-directory: app
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter build windows --release
+          New-Item -ItemType Directory -Force -Path (Join-Path $env:GITHUB_WORKSPACE "artifacts") | Out-Null
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          & $iscc "/O$env:GITHUB_WORKSPACE\artifacts" "/DMyAppVersion=$env:APP_VERSION" "windows\installer.iss"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: YeomaiSync-${{ steps.version.outputs.app }}-windows
+          path: artifacts/YeomaiSync-*-windows-x64-setup.exe
+          if-no-files-found: error
+      - name: Publish or replace Release asset
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v$env:APP_VERSION"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --target $env:GITHUB_SHA --title "YeomaiSync $tag" --generate-notes
+          }
+          gh release upload $tag "artifacts\YeomaiSync-$env:APP_VERSION-windows-x64-setup.exe" --clobber

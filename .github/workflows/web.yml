@@ -1,0 +1,64 @@
+name: Build Web
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: client-web
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: "3.47.8"
+
+jobs:
+  build:
+    name: Web Package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Read app version
+        id: version
+        shell: bash
+        run: |
+          app_version="$(awk '$1 == "version:" { split($2, parts, "+"); print parts[1]; exit }' app/pubspec.yaml)"
+          if [[ ! "$app_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid app version in app/pubspec.yaml: $app_version" >&2
+            exit 1
+          fi
+          echo "app=$app_version" >> "$GITHUB_OUTPUT"
+          echo "APP_VERSION=$app_version" >> "$GITHUB_ENV"
+      - name: Build Web package
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build web --release --pwa-strategy=none
+          mkdir -p ../artifacts
+          cd build/web
+          zip -qr "../../../artifacts/YeomaiSync-${APP_VERSION}-web.zip" .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: YeomaiSync-${{ steps.version.outputs.app }}-web
+          path: artifacts/YeomaiSync-*-web.zip
+          if-no-files-found: error
+      - name: Publish or replace Release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ steps.version.outputs.app }}
+        run: |
+          tag="v$APP_VERSION"
+          gh release view "$tag" >/dev/null 2>&1 ||
+            gh release create "$tag" \
+              --target "$GITHUB_SHA" \
+              --title "YeomaiSync $tag" \
+              --generate-notes
+          gh release upload "$tag" \
+            "artifacts/YeomaiSync-${APP_VERSION}-web.zip" \
+            --clobber

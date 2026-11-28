@@ -330,6 +330,20 @@ flutter build ios --release --no-codesign
 
 Windows 和 macOS Release 产物当前也未做代码签名或 Apple 公证，首次启动时操作系统可能显示来源未验证警告。
 
+### 9.5 单客户端构建
+
+以下工作流可在 Actions 页面单独手动运行，同时上传 Actions Artifact，并更新 `v<version>` Release 中对应的客户端产物：
+
+- `Build Android` → `YeomaiSync-<version>-android.apk`
+- `Build Windows` → `YeomaiSync-<version>-windows-x64-setup.exe`
+- `Build macOS` → `YeomaiSync-<version>-macos.dmg`
+- `Build iOS` → `YeomaiSync-<version>-ios-unsigned.ipa`
+- `Build Web` → `YeomaiSync-<version>-web.zip`
+
+各工作流同样从 `app/pubspec.yaml` 读取版本。需要一次性构建全部客户端并发布 Release 时，继续使用 `Build and Release`。
+
+单客户端工作流使用 `gh release upload --clobber` 只替换同名文件，不影响其他客户端产物或 Release 说明。如果对应版本的 Release 尚不存在，会先创建一个基础 Release。
+
 ## 10. 验收清单
 
 - Web、Windows、macOS、iOS、Android 均可输入服务器地址并登录。
