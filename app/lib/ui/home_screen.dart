@@ -1293,17 +1293,12 @@ class _TextCardState extends State<_TextCard> {
                 ? Border.all(color: scheme.outlineVariant)
                 : null,
           ),
-          child: Scrollbar(
+          child: SingleChildScrollView(
             controller: _scroll,
-            thumbVisibility: true,
-            scrollbarOrientation: ScrollbarOrientation.left,
-            child: SingleChildScrollView(
-              controller: _scroll,
-              padding: const EdgeInsets.only(left: 10, top: 2, bottom: 2),
-              child: Text(
-                widget.text,
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+            child: Text(
+              widget.text,
+              style: Theme.of(context).textTheme.bodyMedium,
             ),
           ),
         ),
