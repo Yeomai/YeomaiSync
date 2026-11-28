@@ -267,37 +267,43 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                       ref.read(syncControllerProvider.notifier).loadLatest(),
                 ),
                 Expanded(
-                  child: state.loading && entries.isEmpty
-                      ? const Center(child: CircularProgressIndicator())
-                      : entries.isEmpty
-                      ? const _EmptyState()
-                      : ListView.builder(
-                          controller: _scroll,
-                          reverse: true,
-                          padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
-                          itemCount: entries.length + (state.hasMore ? 1 : 0),
-                          itemBuilder: (context, index) {
-                            if (index < entries.length) return entries[index];
-                            return Center(
-                              child: Padding(
-                                padding: const EdgeInsets.only(bottom: 16),
-                                child: state.loadingMore
-                                    ? const SizedBox.square(
-                                        dimension: 22,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+                    child: state.loading && entries.isEmpty
+                        ? const Center(child: CircularProgressIndicator())
+                        : entries.isEmpty
+                        ? const _EmptyState()
+                        : ListView.builder(
+                            controller: _scroll,
+                            reverse: true,
+                            keyboardDismissBehavior:
+                                ScrollViewKeyboardDismissBehavior.onDrag,
+                            padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
+                            itemCount: entries.length + (state.hasMore ? 1 : 0),
+                            itemBuilder: (context, index) {
+                              if (index < entries.length) return entries[index];
+                              return Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.only(bottom: 16),
+                                  child: state.loadingMore
+                                      ? const SizedBox.square(
+                                          dimension: 22,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : TextButton(
+                                          onPressed: ref
+                                              .read(syncControllerProvider.notifier)
+                                              .loadOlder,
+                                          child: const Text('加载更早记录'),
                                         ),
-                                      )
-                                    : TextButton(
-                                        onPressed: ref
-                                            .read(syncControllerProvider.notifier)
-                                            .loadOlder,
-                                        child: const Text('加载更早记录'),
-                                      ),
-                              ),
-                            );
-                          },
-                        ),
+                                ),
+                              );
+                            },
+                          ),
+                  ),
                 ),
                 _Composer(
                   controller: _text,
