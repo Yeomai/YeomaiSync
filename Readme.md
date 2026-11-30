@@ -50,8 +50,8 @@ app/                         Flutter 五端客户端
   lib/model/                 消息、附件和待发送模型
   lib/platform/              托盘、WebSocket、本地文件条件实现
   lib/storage/               原生 SQLite/文件与 Web IndexedDB 队列
-  lib/sync/                  实时同步和离线队列状态机
-  lib/ui/                    登录、时间线、输入区与统一主题
+  lib/sync/                  状态编排、认证、实时连接、待发送队列与附件服务
+  lib/ui/                    页面、统一主题与独立 UI 组件
 server/                      Node.js 服务端
   src/server.ts              Fastify 路由、WebSocket 和媒体服务
   src/auth.ts                密码、会话和 Cookie
@@ -212,6 +212,8 @@ PUBLIC_ORIGIN=https://sync.example.com
 TRUST_PROXY=1
 COOKIE_SECURE=1
 ```
+
+`TRUST_PROXY=1` 仅信任本机 Nginx 回环代理；Nginx 必须用 `$remote_addr` 覆盖客户端传入的 `X-Forwarded-For`，否则登录限流仍可被伪造 IP 绕过。
 
 `data` 目录必须位于代码发布目录之外，且只有 Node 运行用户可以读写。
 

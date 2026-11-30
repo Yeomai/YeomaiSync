@@ -70,4 +70,22 @@ void main() {
       '已跳过 2 个 0 KB 文件：empty.txt、empty.db',
     );
   });
+
+  test('limits the total queued message count and bytes', () {
+    final message = PendingMessage(
+      id: 'message',
+      text: '',
+      createdAt: DateTime.utc(2026),
+      attachments: const [],
+    );
+
+    expect(
+      pendingQueueLimitError(List.filled(maxPendingQueueMessages, message), 1),
+      contains('$maxPendingQueueMessages 条'),
+    );
+    expect(
+      pendingQueueLimitError([message], maxPendingQueueBytes + 1),
+      contains('200 MB'),
+    );
+  });
 }

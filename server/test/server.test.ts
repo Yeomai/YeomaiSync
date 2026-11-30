@@ -52,6 +52,12 @@ async function uploadWithToken(
   });
 }
 
+async function tempPartFiles(directory = dataDir): Promise<string[]> {
+  return (await fs.promises.readdir(path.join(directory, "tmp"))).filter((name) =>
+    name.endsWith(".part"),
+  );
+}
+
 before(async () => {
   dataDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "yeomai-sync-test-"));
   const db = openDatabase(dataDir);
@@ -182,11 +188,39 @@ test("uploads original media and creates an idempotent message", async () => {
   assert.equal(retry.status, 200);
   assert.equal(((await retry.json()) as { seq: number }).seq, message.seq);
 
+  const conflict = await fetch(`${baseUrl}/api/v1/messages`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      id: messageId,
+      text: "内容已经变化",
+      attachmentIds: [uploadId],
+    }),
+  });
+  assert.equal(conflict.status, 409);
+  assert.equal(
+    ((await conflict.json()) as { code: string }).code,
+    "idempotency_conflict",
+  );
+
   const partial = await fetch(`${baseUrl}/api/v1/files/${uploadId}`, {
     headers: authHeaders({ Range: "bytes=0-7" }),
   });
   assert.equal(partial.status, 206);
   assert.equal((await partial.arrayBuffer()).byteLength, 8);
+
+  const suffix = await fetch(`${baseUrl}/api/v1/files/${uploadId}`, {
+    headers: authHeaders({ Range: "bytes=-8" }),
+  });
+  assert.equal(suffix.status, 206);
+  assert.equal((await suffix.arrayBuffer()).byteLength, 8);
+  assert.match(suffix.headers.get("content-range") ?? "", new RegExp(`bytes ${PNG.length - 8}-${PNG.length - 1}/${PNG.length}`));
+
+  const invalidRange = await fetch(`${baseUrl}/api/v1/files/${uploadId}`, {
+    headers: authHeaders({ Range: `bytes=${PNG.length}-` }),
+  });
+  assert.equal(invalidRange.status, 416);
+  assert.equal((await invalidRange.text()).length, 0);
 
   const history = await fetch(`${baseUrl}/api/v1/messages?limit=30`, {
     headers: authHeaders(),
@@ -199,6 +233,7 @@ test("uploads original media and creates an idempotent message", async () => {
 test("rejects an oversized upload", async () => {
   const response = await upload(randomUUID(), Buffer.alloc(2048));
   assert.equal(response.status, 413);
+  assert.deepEqual(await tempPartFiles(), []);
 });
 
 test("rejects an empty upload", async () => {
@@ -208,6 +243,70 @@ test("rejects an empty upload", async () => {
     code: "empty_file",
     message: "附件内容为空",
   });
+  assert.deepEqual(await tempPartFiles(), []);
+});
+
+test("removes orphaned temporary parts during startup", async () => {
+  const directory = await fs.promises.mkdtemp(
+    path.join(os.tmpdir(), "yeomai-sync-orphan-"),
+  );
+  await fs.promises.mkdir(path.join(directory, "tmp"), { recursive: true });
+  const stalePath = path.join(directory, "tmp", "stale.part");
+  await fs.promises.writeFile(stalePath, "partial");
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  await fs.promises.utimes(stalePath, old, old);
+  const orphanApp = await buildServer({
+    config: { dataDir: directory, rateLimitMax: 1000 },
+  });
+  try {
+    await orphanApp.ready();
+    await assert.rejects(fs.promises.stat(stalePath), { code: "ENOENT" });
+  } finally {
+    await orphanApp.close();
+    await fs.promises.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("trusts only the local proxy hop for client IPs", async () => {
+  const directory = await fs.promises.mkdtemp(
+    path.join(os.tmpdir(), "yeomai-sync-proxy-"),
+  );
+  const db = openDatabase(directory);
+  await setAccount(db, "proxy-owner", "test-password");
+  db.close();
+  const proxyApp = await buildServer({
+    config: {
+      dataDir: directory,
+      cookieSecure: false,
+      trustProxy: "loopback",
+      rateLimitMax: 1000,
+    },
+  });
+  try {
+    await proxyApp.listen({ host: "127.0.0.1", port: 0 });
+    const address = proxyApp.server.address();
+    assert(address && typeof address === "object");
+    const url = `http://127.0.0.1:${address.port}/api/v1/auth/device-login`;
+    const statuses: number[] = [];
+    for (let index = 0; index < 6; index += 1) {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": `198.51.100.${index}, 203.0.113.7`,
+        },
+        body: JSON.stringify({
+          username: "proxy-owner",
+          password: "test-password",
+        }),
+      });
+      statuses.push(response.status);
+    }
+    assert.deepEqual(statuses, [200, 200, 200, 200, 200, 429]);
+  } finally {
+    await proxyApp.close();
+    await fs.promises.rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("accepts arbitrary files but serves unknown types as attachments", async () => {

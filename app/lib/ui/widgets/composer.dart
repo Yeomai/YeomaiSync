@@ -1,0 +1,121 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../model/picked_file.dart';
+import '../ui_helpers.dart';
+
+class MessageComposer extends StatelessWidget {
+  const MessageComposer({
+    super.key,
+    required this.controller,
+    required this.files,
+    required this.picking,
+    required this.online,
+    required this.onPickFiles,
+    required this.onRemoveFile,
+    required this.onSend,
+  });
+
+  final TextEditingController controller;
+  final List<PickedFile> files;
+  final bool picking;
+  final bool online;
+  final VoidCallback onPickFiles;
+  final ValueChanged<PickedFile> onRemoveFile;
+  final VoidCallback onSend;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
+      color: Theme.of(context).scaffoldBackgroundColor,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (files.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: files
+                    .map(
+                      (file) => InputChip(
+                        label: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 190),
+                          child: Text(
+                            file.name,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        avatar: Icon(attachmentIcon(file.name), size: 18),
+                        onDeleted: () => onRemoveFile(file),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ),
+          Container(
+            decoration: BoxDecoration(
+              color: scheme.surface,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: scheme.outlineVariant),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x0A000000),
+                  blurRadius: 18,
+                  offset: Offset(0, 5),
+                ),
+              ],
+            ),
+            padding: const EdgeInsets.all(6),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                IconButton(
+                  tooltip: '选择文件',
+                  onPressed: picking ? null : onPickFiles,
+                  icon: picking
+                      ? const SizedBox.square(
+                          dimension: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.attach_file_rounded),
+                ),
+                Expanded(
+                  child: TextField(
+                    controller: controller,
+                    minLines: 1,
+                    maxLines: 6,
+                    keyboardType: TextInputType.multiline,
+                    textInputAction: TextInputAction.newline,
+                    decoration: const InputDecoration(
+                      hintText: '输入要同步的文字',
+                      filled: false,
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      contentPadding: EdgeInsets.symmetric(vertical: 12),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                IconButton.filled(
+                  tooltip: online ? '发送' : '离线发送，联网后自动同步',
+                  onPressed: onSend,
+                  icon: const Icon(Icons.arrow_upward_rounded),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 7),
+          Text(
+            online ? '支持任意类型文件，最多 4 个，单文件 50 MB' : '当前离线，发送内容会保存在本机并自动重试',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+}

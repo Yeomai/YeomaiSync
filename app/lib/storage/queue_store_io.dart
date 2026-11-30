@@ -35,6 +35,9 @@ class IoQueueStore implements QueueStore {
   }
 
   @override
+  Future<bool> ensurePersistent() async => true;
+
+  @override
   Future<List<PendingMessage>> loadAll() async {
     await _ensureOpen();
     final rows = _db.select(
@@ -92,6 +95,11 @@ class IoQueueStore implements QueueStore {
       failureCount: message.failureCount,
     );
   }
+
+  @override
+  Future<PendingAttachment> loadAttachment(
+    PendingAttachment attachment,
+  ) async => attachment;
 
   @override
   Future<void> save(PendingMessage message) async {

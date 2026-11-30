@@ -53,6 +53,27 @@ class PendingMessage {
 
 enum PendingStatus { queued, uploading, failed, skipped }
 
+const maxPendingQueueBytes = 200 * 1024 * 1024;
+const maxPendingQueueMessages = 100;
+
+String? pendingQueueLimitError(
+  Iterable<PendingMessage> pending,
+  int additionalBytes,
+) {
+  final messages = pending.toList(growable: false);
+  if (messages.length >= maxPendingQueueMessages) {
+    return '待发送消息已达 $maxPendingQueueMessages 条，请先同步或清理';
+  }
+  final total = messages.fold<int>(
+    0,
+    (sum, message) => sum + message.totalSize,
+  );
+  if (total + additionalBytes > maxPendingQueueBytes) {
+    return '待发送附件合计不能超过 200 MB';
+  }
+  return null;
+}
+
 String skippedZeroByteMessage(Iterable<String> names) {
   final values = names.toList(growable: false);
   return '已跳过 ${values.length} 个 0 KB 文件：${values.join('、')}';

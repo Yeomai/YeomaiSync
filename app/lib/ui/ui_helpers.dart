@@ -1,0 +1,46 @@
+import 'package:material_ui/material_ui.dart';
+
+bool isVideoName(String name) {
+  final lower = name.toLowerCase();
+  return const [
+    '.mp4',
+    '.mov',
+    '.webm',
+    '.mkv',
+    '.avi',
+    '.m4v',
+  ].any(lower.endsWith);
+}
+
+bool isImageName(String name) {
+  final lower = name.toLowerCase();
+  return const [
+    '.png',
+    '.jpg',
+    '.jpeg',
+    '.gif',
+    '.webp',
+    '.heic',
+    '.heif',
+    '.avif',
+  ].any(lower.endsWith);
+}
+
+IconData attachmentIcon(String name) {
+  if (isVideoName(name)) return Icons.movie_outlined;
+  if (isImageName(name)) return Icons.image_outlined;
+  return Icons.insert_drive_file_outlined;
+}
+
+String formatBytes(int bytes) {
+  if (bytes >= 1024 * 1024) {
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+  if (bytes >= 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+  return '$bytes B';
+}
+
+double snackBarWidth(BuildContext context) {
+  final availableWidth = MediaQuery.sizeOf(context).width - 32;
+  return availableWidth < 360 ? availableWidth : 360;
+}
