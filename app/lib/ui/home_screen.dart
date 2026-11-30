@@ -1,11 +1,15 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../model/message.dart';
 import '../model/picked_file.dart';
 import '../model/pending_message.dart';
+import '../platform/clipboard_files.dart';
 import '../sync/sync_controller.dart';
 import 'startup_controller.dart';
 import 'theme_controller.dart';
@@ -30,11 +34,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   final _scroll = ScrollController();
   final _text = TextEditingController();
   final List<PickedFile> _selectedFiles = [];
+  late final FocusNode _inputFocus;
   bool _picking = false;
+  bool _pasting = false;
 
   @override
   void initState() {
     super.initState();
+    _inputFocus = FocusNode(debugLabel: 'message-input');
+    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
     WidgetsBinding.instance.addObserver(this);
     _scroll.addListener(_onScroll);
   }
@@ -42,8 +50,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     _scroll.dispose();
     _text.dispose();
+    _inputFocus.dispose();
     super.dispose();
   }
 
@@ -58,6 +68,42 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (_scroll.hasClients &&
         _scroll.position.pixels >= _scroll.position.maxScrollExtent - 160) {
       ref.read(syncControllerProvider.notifier).loadOlder();
+    }
+  }
+
+  bool _handleHardwareKey(KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.keyV &&
+        (HardwareKeyboard.instance.isMetaPressed ||
+            HardwareKeyboard.instance.isControlPressed) &&
+        _inputFocus.hasFocus) {
+      unawaited(_pasteClipboard(_text.value));
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> _pasteClipboard(TextEditingValue before) async {
+    if (_pasting) return;
+    setState(() => _pasting = true);
+    try {
+      final files = await readClipboardFiles();
+      if (!mounted) return;
+      if (files.isNotEmpty) {
+        _text.value = before;
+        final skipped = files.where((file) => file.size == 0).toList();
+        if (skipped.isNotEmpty) {
+          _showError(skippedZeroByteMessage(skipped.map((file) => file.name)));
+        }
+        setState(() {
+          _selectedFiles.addAll(files.where((file) => file.size > 0));
+        });
+        return;
+      }
+    } catch (_) {
+      if (mounted) _showError('无法读取剪贴板中的文件或图片');
+    } finally {
+      if (mounted) setState(() => _pasting = false);
     }
   }
 
@@ -251,6 +297,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   Widget build(BuildContext context) {
     final state = ref.watch(syncControllerProvider);
     final themeMode = ref.watch(themeModeProvider);
+    final palette = ref.watch(themePaletteProvider);
     final startup = ref.watch(startupProvider);
     ref.listen<String?>(syncControllerProvider.select((value) => value.error), (
       previous,
@@ -313,6 +360,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   themeMode: themeMode,
                   onThemeChanged: (mode) =>
                       ref.read(themeModeProvider.notifier).setMode(mode),
+                  palette: palette,
+                  onPaletteChanged: (value) =>
+                      ref.read(themePaletteProvider.notifier).setPalette(value),
                   startupSupported: startup.supported,
                   startupEnabled: startup.enabled,
                   onToggleStartup: () => _toggleStartup(startup.enabled),
@@ -364,8 +414,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 ),
                 MessageComposer(
                   controller: _text,
+                  focusNode: _inputFocus,
                   files: _selectedFiles,
-                  picking: _picking,
+                  picking: _picking || _pasting,
                   online: state.online,
                   onPickFiles: _chooseFiles,
                   onRemoveFile: (file) =>

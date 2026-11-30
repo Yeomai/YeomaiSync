@@ -1,24 +1,38 @@
 import 'package:material_ui/material_ui.dart';
 
 const appSeed = Color(0xFF0F766E);
+const blueSeed = Color(0xFF2563EB);
 
-ThemeData buildAppTheme(Brightness brightness) {
+enum AppPalette { teal, blue }
+
+extension AppPaletteColor on AppPalette {
+  Color get seed => this == AppPalette.blue ? blueSeed : appSeed;
+}
+
+ThemeData buildAppTheme(
+  Brightness brightness, {
+  AppPalette palette = AppPalette.blue,
+}) {
   final dark = brightness == Brightness.dark;
-  final scheme = ColorScheme.fromSeed(
-    seedColor: appSeed,
-    brightness: brightness,
-  ).copyWith(
-    primary: appSeed,
-    secondary: const Color(0xFFD97706),
-    surface: dark ? const Color(0xFF182321) : const Color(0xFFFFFFFF),
-    onSurface: dark ? const Color(0xFFE6F0EE) : const Color(0xFF173331),
-  );
+  final blue = palette == AppPalette.blue;
+  final seed = palette.seed;
+  final scheme = ColorScheme.fromSeed(seedColor: seed, brightness: brightness)
+      .copyWith(
+        primary: seed,
+        secondary: blue ? const Color(0xFF0891B2) : const Color(0xFFD97706),
+        surface: dark
+            ? Color(blue ? 0xFF151D30 : 0xFF182321)
+            : const Color(0xFFFFFFFF),
+        onSurface: dark
+            ? Color(blue ? 0xFFE8EEFF : 0xFFE6F0EE)
+            : Color(blue ? 0xFF172554 : 0xFF173331),
+      );
   final base = ThemeData(
     useMaterial3: true,
     colorScheme: scheme,
     scaffoldBackgroundColor: dark
-        ? const Color(0xFF0F1514)
-        : const Color(0xFFF4F7F6),
+        ? Color(blue ? 0xFF0B1020 : 0xFF0F1514)
+        : Color(blue ? 0xFFF4F7FF : 0xFFF4F7F6),
     visualDensity: VisualDensity.standard,
   );
   return base.copyWith(
@@ -34,7 +48,7 @@ ThemeData buildAppTheme(Brightness brightness) {
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: dark ? const Color(0xFF1D2A27) : Colors.white,
+      fillColor: dark ? Color(blue ? 0xFF1A243B : 0xFF1D2A27) : Colors.white,
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
         borderSide: BorderSide(color: scheme.outlineVariant),
@@ -45,7 +59,7 @@ ThemeData buildAppTheme(Brightness brightness) {
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: appSeed, width: 1.5),
+        borderSide: BorderSide(color: seed, width: 1.5),
       ),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
     ),
@@ -68,4 +82,3 @@ ThemeData buildAppTheme(Brightness brightness) {
     ),
   );
 }
-

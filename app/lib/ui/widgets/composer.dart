@@ -7,6 +7,7 @@ class MessageComposer extends StatelessWidget {
   const MessageComposer({
     super.key,
     required this.controller,
+    required this.focusNode,
     required this.files,
     required this.picking,
     required this.online,
@@ -16,6 +17,7 @@ class MessageComposer extends StatelessWidget {
   });
 
   final TextEditingController controller;
+  final FocusNode focusNode;
   final List<PickedFile> files;
   final bool picking;
   final bool online;
@@ -85,12 +87,13 @@ class MessageComposer extends StatelessWidget {
                 Expanded(
                   child: TextField(
                     controller: controller,
+                    focusNode: focusNode,
                     minLines: 1,
                     maxLines: 6,
                     keyboardType: TextInputType.multiline,
                     textInputAction: TextInputAction.newline,
                     decoration: const InputDecoration(
-                      hintText: '输入要同步的文字',
+                      hintText: '输入文字，或粘贴文件 / 图片',
                       filled: false,
                       border: InputBorder.none,
                       enabledBorder: InputBorder.none,

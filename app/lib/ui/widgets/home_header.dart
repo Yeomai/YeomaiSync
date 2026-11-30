@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../sync/sync_controller.dart';
+import '../theme.dart';
 
 class HomeHeader extends StatelessWidget {
   const HomeHeader({
@@ -11,6 +12,8 @@ class HomeHeader extends StatelessWidget {
     required this.onEditAccount,
     required this.themeMode,
     required this.onThemeChanged,
+    required this.palette,
+    required this.onPaletteChanged,
     required this.startupSupported,
     required this.startupEnabled,
     required this.onToggleStartup,
@@ -25,6 +28,8 @@ class HomeHeader extends StatelessWidget {
   final VoidCallback onEditAccount;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeChanged;
+  final AppPalette palette;
+  final ValueChanged<AppPalette> onPaletteChanged;
   final bool startupSupported;
   final bool startupEnabled;
   final VoidCallback onToggleStartup;
@@ -35,6 +40,43 @@ class HomeHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final themeItems = <Widget>[
+      MenuItemButton(
+        leadingIcon: Icon(
+          themeMode == ThemeMode.light
+              ? Icons.check_rounded
+              : Icons.light_mode_outlined,
+        ),
+        onPressed: () => onThemeChanged(ThemeMode.light),
+        child: const Text('浅色模式'),
+      ),
+      MenuItemButton(
+        leadingIcon: Icon(
+          themeMode == ThemeMode.dark
+              ? Icons.check_rounded
+              : Icons.dark_mode_outlined,
+        ),
+        onPressed: () => onThemeChanged(ThemeMode.dark),
+        child: const Text('深色模式'),
+      ),
+      const Divider(height: 1),
+      MenuItemButton(
+        leadingIcon: Icon(
+          palette == AppPalette.teal ? Icons.check_rounded : Icons.circle,
+          color: AppPalette.teal.seed,
+        ),
+        onPressed: () => onPaletteChanged(AppPalette.teal),
+        child: const Text('青绿配色'),
+      ),
+      MenuItemButton(
+        leadingIcon: Icon(
+          palette == AppPalette.blue ? Icons.check_rounded : Icons.circle,
+          color: AppPalette.blue.seed,
+        ),
+        onPressed: () => onPaletteChanged(AppPalette.blue),
+        child: const Text('蓝色配色'),
+      ),
+    ];
     return Padding(
       padding: const EdgeInsets.fromLTRB(18, 12, 10, 12),
       child: Row(
@@ -78,106 +120,62 @@ class HomeHeader extends StatelessWidget {
             onPressed: onRefresh,
             icon: const Icon(Icons.refresh_rounded),
           ),
-          PopupMenuButton<String>(
-            tooltip: '更多',
-            position: PopupMenuPosition.under,
-            offset: const Offset(0, 4),
-            onSelected: (value) {
-              if (value == 'light') onThemeChanged(ThemeMode.light);
-              if (value == 'dark') onThemeChanged(ThemeMode.dark);
-              if (value == 'startup') onToggleStartup();
-              if (value == 'devices') onShowLoginDevices();
-              if (value == 'clearAll') onClearAllMessages();
-              if (value == 'account') onEditAccount();
-              if (value == 'logout') onLogout();
-            },
-            itemBuilder: (_) => [
-              PopupMenuItem(
-                value: 'light',
-                child: Row(
-                  children: [
-                    Icon(
-                      themeMode == ThemeMode.light
-                          ? Icons.check_rounded
-                          : Icons.light_mode_outlined,
-                    ),
-                    const SizedBox(width: 10),
-                    const Text('浅色主题'),
-                  ],
-                ),
-              ),
-              PopupMenuItem(
-                value: 'dark',
-                child: Row(
-                  children: [
-                    Icon(
-                      themeMode == ThemeMode.dark
-                          ? Icons.check_rounded
-                          : Icons.dark_mode_outlined,
-                    ),
-                    const SizedBox(width: 10),
-                    const Text('深色主题'),
-                  ],
-                ),
+          MenuAnchor(
+            alignmentOffset: const Offset(0, 4),
+            style: const MenuStyle(alignment: AlignmentDirectional.bottomEnd),
+            menuChildren: [
+              SubmenuButton(
+                leadingIcon: const Icon(Icons.palette_outlined),
+                menuChildren: themeItems,
+                child: const Text('主题风格'),
               ),
               if (startupSupported)
-                PopupMenuItem(
-                  value: 'startup',
-                  child: Row(
-                    children: [
-                      Icon(
-                        startupEnabled
-                            ? Icons.toggle_on_rounded
-                            : Icons.toggle_off_outlined,
-                      ),
-                      const SizedBox(width: 10),
-                      const Text('开机启动'),
-                    ],
+                MenuItemButton(
+                  leadingIcon: Icon(
+                    startupEnabled
+                        ? Icons.toggle_on_rounded
+                        : Icons.toggle_off_outlined,
                   ),
+                  onPressed: onToggleStartup,
+                  child: const Text('开机启动'),
                 ),
-              const PopupMenuDivider(),
-              const PopupMenuItem(
-                value: 'devices',
-                child: Row(
-                  children: [
-                    Icon(Icons.devices_outlined),
-                    SizedBox(width: 10),
-                    Text('登录设备'),
-                  ],
-                ),
+              const Divider(height: 1),
+              MenuItemButton(
+                leadingIcon: const Icon(Icons.devices_outlined),
+                onPressed: onShowLoginDevices,
+                child: const Text('登录设备'),
               ),
-              const PopupMenuItem(
-                value: 'account',
-                child: Row(
-                  children: [
-                    Icon(Icons.manage_accounts_outlined),
-                    SizedBox(width: 10),
-                    Text('修改账号密码'),
-                  ],
-                ),
+              MenuItemButton(
+                leadingIcon: const Icon(Icons.manage_accounts_outlined),
+                onPressed: onEditAccount,
+                child: const Text('修改账号密码'),
               ),
-              PopupMenuItem(
-                value: 'clearAll',
-                child: Row(
-                  children: [
-                    Icon(Icons.delete_sweep_outlined, color: scheme.error),
-                    const SizedBox(width: 10),
-                    Text('清理所有消息', style: TextStyle(color: scheme.error)),
-                  ],
+              MenuItemButton(
+                leadingIcon: Icon(
+                  Icons.delete_sweep_outlined,
+                  color: scheme.error,
                 ),
+                onPressed: onClearAllMessages,
+                child: Text('清理所有消息', style: TextStyle(color: scheme.error)),
               ),
-              const PopupMenuDivider(),
-              const PopupMenuItem(
-                value: 'logout',
-                child: Row(
-                  children: [
-                    Icon(Icons.logout_rounded),
-                    SizedBox(width: 10),
-                    Text('退出登录'),
-                  ],
-                ),
+              const Divider(height: 1),
+              MenuItemButton(
+                leadingIcon: const Icon(Icons.logout_rounded),
+                onPressed: onLogout,
+                child: const Text('退出登录'),
               ),
             ],
+            builder: (context, controller, child) => IconButton(
+              tooltip: '更多',
+              onPressed: () {
+                if (controller.isOpen) {
+                  controller.close();
+                } else {
+                  controller.open();
+                }
+              },
+              icon: const Icon(Icons.more_horiz_rounded),
+            ),
           ),
         ],
       ),

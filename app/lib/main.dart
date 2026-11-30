@@ -29,11 +29,12 @@ class YeomaiApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final palette = ref.watch(themePaletteProvider);
     return MaterialApp(
       title: 'YeomaiSync',
       debugShowCheckedModeBanner: false,
-      theme: buildAppTheme(Brightness.light),
-      darkTheme: buildAppTheme(Brightness.dark),
+      theme: buildAppTheme(Brightness.light, palette: palette),
+      darkTheme: buildAppTheme(Brightness.dark, palette: palette),
       themeMode: ref.watch(themeModeProvider),
       locale: const Locale('zh', 'CN'),
       supportedLocales: const [Locale('zh', 'CN')],
