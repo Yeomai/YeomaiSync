@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../sync/sync_controller.dart';
@@ -116,12 +117,12 @@ class HomeHeader extends StatelessWidget {
           ),
           _ConnectionPill(connection: connection),
           IconButton(
-            tooltip: '刷新',
+            tooltip: '重新同步',
             onPressed: onRefresh,
             icon: const Icon(Icons.refresh_rounded),
           ),
           MenuAnchor(
-            alignmentOffset: const Offset(0, 4),
+            alignmentOffset: Offset(kIsWeb ? -164 : 0, 4),
             style: const MenuStyle(alignment: AlignmentDirectional.bottomEnd),
             menuChildren: [
               SubmenuButton(
