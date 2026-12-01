@@ -231,6 +231,13 @@ paths:
           schema:
             type: integer
             minimum: 0
+        - name: q
+          in: query
+          description: Search message text and attachment names. Returns newest matches first within the requested cursor page.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
       responses:
         "200":
           description: Messages in ascending order within the page

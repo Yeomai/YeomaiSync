@@ -408,6 +408,82 @@ test("serves history with stable cursors", async () => {
   assert.equal(typeof body.hasMore, "boolean");
 });
 
+test("searches message text and attachment names with paging", async () => {
+  const createMessage = async (text: string, attachmentIds: string[] = []) => {
+    const response = await fetch(`${baseUrl}/api/v1/messages`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        id: randomUUID(),
+        text,
+        attachmentIds,
+      }),
+    });
+    assert.equal(response.status, 201);
+    return (await response.json()) as { id: string; seq: number };
+  };
+
+  const first = await createMessage("searchable alpha");
+  const second = await createMessage("searchable beta");
+  const uploadId = randomUUID();
+  assert.equal((await upload(uploadId, PNG, "季度报告.png")).status, 201);
+  const attachmentMessage = await createMessage("", [uploadId]);
+  await createMessage("unrelated");
+
+  const textPageResponse = await fetch(
+    `${baseUrl}/api/v1/messages?q=searchable&limit=1`,
+    { headers: authHeaders() },
+  );
+  assert.equal(textPageResponse.status, 200);
+  const textPage = (await textPageResponse.json()) as {
+    items: { id: string; seq: number }[];
+    hasMore: boolean;
+  };
+  assert.equal(textPage.items.length, 1);
+  assert.equal(textPage.items[0].id, second.id);
+  assert.equal(textPage.hasMore, true);
+
+  const olderPageResponse = await fetch(
+    `${baseUrl}/api/v1/messages?q=searchable&limit=1&before=${second.seq}`,
+    { headers: authHeaders() },
+  );
+  assert.equal(olderPageResponse.status, 200);
+  const olderPage = (await olderPageResponse.json()) as {
+    items: { id: string }[];
+    hasMore: boolean;
+  };
+  assert.deepEqual(
+    olderPage.items.map((message) => message.id),
+    [first.id],
+  );
+  assert.equal(olderPage.hasMore, false);
+
+  const attachmentPageResponse = await fetch(
+    `${baseUrl}/api/v1/messages?q=${encodeURIComponent("季度报告")}`,
+    { headers: authHeaders() },
+  );
+  assert.equal(attachmentPageResponse.status, 200);
+  const attachmentPage = (await attachmentPageResponse.json()) as {
+    items: { id: string }[];
+  };
+  assert.deepEqual(
+    attachmentPage.items.map((message) => message.id),
+    [attachmentMessage.id],
+  );
+
+  const emptyQueryResponse = await fetch(
+    `${baseUrl}/api/v1/messages?q=${encodeURIComponent("  ")}`,
+    { headers: authHeaders() },
+  );
+  assert.equal(emptyQueryResponse.status, 400);
+
+  const repeatedQueryResponse = await fetch(
+    `${baseUrl}/api/v1/messages?q=first&q=second`,
+    { headers: authHeaders() },
+  );
+  assert.equal(repeatedQueryResponse.status, 400);
+});
+
 test("resetting the account revokes existing sessions", async () => {
   const db = openDatabase(dataDir);
   const existingToken = createSession(db, 30);

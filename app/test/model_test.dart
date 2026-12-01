@@ -30,6 +30,24 @@ void main() {
     expect(message.attachments.last.name, 'clip.mp4');
   });
 
+  test('parses a paged search response', () {
+    final page = MessagePage.fromJson({
+      'items': [
+        {
+          'id': '0198d94c-2000-7000-8000-000000000001',
+          'seq': 12,
+          'text': '季度总结',
+          'createdAt': '2026-11-28T02:00:00.000Z',
+          'attachments': <Object>[],
+        },
+      ],
+      'hasMore': true,
+    });
+
+    expect(page.items.single.text, '季度总结');
+    expect(page.hasMore, isTrue);
+  });
+
   test('sums total queued attachment size', () {
     final message = PendingMessage(
       id: 'message',

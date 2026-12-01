@@ -236,6 +236,23 @@ class ApiClient {
     }
   }
 
+  Future<MessagePage> searchMessages(
+    String query, {
+    int? before,
+    int limit = 30,
+  }) async {
+    try {
+      final response = await _dio.get<Map<String, dynamic>>(
+        '/api/v1/messages',
+        queryParameters: {'q': query, 'limit': limit, 'before': ?before},
+        options: Options(headers: _authHeaders()),
+      );
+      return MessagePage.fromJson(response.data!);
+    } on DioException catch (error) {
+      _setException(error);
+    }
+  }
+
   Future<List<Message>> _getMessages(Map<String, int> query) async {
     try {
       final response = await _dio.get<Map<String, dynamic>>(

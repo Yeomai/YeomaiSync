@@ -157,6 +157,39 @@ function listMessages(
   return { items: rows.map((row) => messageFromRow(db, row)), hasMore };
 }
 
+function searchMessages(
+  db: DatabaseSync,
+  query: string,
+  limit: number,
+  before?: number,
+): { items: Message[]; hasMore: boolean } {
+  // shortcut: this scans the single-account timeline; upgrade to FTS5 if it grows very large.
+  let sql = `
+    SELECT m.id, m.seq, m.text, m.created_at
+    FROM messages m
+    WHERE (
+      instr(lower(m.text), lower(?)) > 0
+      OR EXISTS (
+        SELECT 1
+        FROM message_attachments ma
+        JOIN uploads a ON a.id = ma.attachment_id
+        WHERE ma.message_seq = m.seq
+          AND instr(lower(a.original_name), lower(?)) > 0
+      )
+    )`;
+  const parameters: (string | number)[] = [query, query];
+  if (before != null) {
+    sql += " AND m.seq < ?";
+    parameters.push(before);
+  }
+  sql += " ORDER BY m.seq DESC LIMIT ?";
+  parameters.push(limit + 1);
+  let rows = db.prepare(sql).all(...parameters) as MessageRow[];
+  const hasMore = rows.length > limit;
+  rows = rows.slice(0, limit).reverse();
+  return { items: rows.map((row) => messageFromRow(db, row)), hasMore };
+}
+
 function authenticate(db: DatabaseSync, request: FastifyRequest) {
   const session = sessionFromRequest(db, request);
   if (!session) throw new ApiError(401, "unauthorized", "请先登录");
@@ -779,7 +812,12 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
   });
 
   app.get<{
-    Querystring: { limit?: string; before?: string; after?: string };
+    Querystring: {
+      limit?: string;
+      before?: string;
+      after?: string;
+      q?: unknown;
+    };
   }>("/api/v1/messages", async (request) => {
     authenticate(db, request);
     const limitValue = queryInteger(request.query.limit, "limit") ?? 30;
@@ -790,6 +828,22 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
     const after = queryInteger(request.query.after, "after");
     if (before != null && after != null) {
       throw new ApiError(400, "invalid_query", "before 和 after 不能同时使用");
+    }
+    if (request.query.q != null) {
+      if (typeof request.query.q !== "string") {
+        throw new ApiError(400, "invalid_query", "搜索内容格式不合法");
+      }
+      const query = request.query.q.trim();
+      if (!query) {
+        throw new ApiError(400, "invalid_query", "搜索内容不能为空");
+      }
+      if (query.length > 100) {
+        throw new ApiError(400, "invalid_query", "搜索内容不能超过 100 个字符");
+      }
+      if (after != null) {
+        throw new ApiError(400, "invalid_query", "搜索不支持 after 参数");
+      }
+      return searchMessages(db, query, limitValue, before);
     }
     return listMessages(db, limitValue, before, after);
   });

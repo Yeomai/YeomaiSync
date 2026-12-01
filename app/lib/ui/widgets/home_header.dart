@@ -21,6 +21,7 @@ class HomeHeader extends StatelessWidget {
     required this.onShowLoginDevices,
     required this.onClearAllMessages,
     required this.onRefresh,
+    required this.onSearch,
   });
 
   final String username;
@@ -37,6 +38,7 @@ class HomeHeader extends StatelessWidget {
   final VoidCallback onShowLoginDevices;
   final VoidCallback onClearAllMessages;
   final VoidCallback onRefresh;
+  final VoidCallback onSearch;
 
   @override
   Widget build(BuildContext context) {
@@ -116,6 +118,11 @@ class HomeHeader extends StatelessWidget {
             ),
           ),
           _ConnectionPill(connection: connection),
+          IconButton(
+            tooltip: '搜索历史',
+            onPressed: onSearch,
+            icon: const Icon(Icons.search_rounded),
+          ),
           IconButton(
             tooltip: '重新同步',
             onPressed: onRefresh,

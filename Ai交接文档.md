@@ -19,7 +19,7 @@ YeomaiSync 是一个单账号、单共享空间的跨设备同步工具：
 - 在线同步使用原生 WebSocket，不使用 Socket.IO、APNs 或 FCM。
 - 支持文字、任意类型文件、图片、视频附件；产品不包含内嵌视频播放器。
 - 图片可预览，其它附件只显示文件卡并下载原文件。
-- 支持离线待发送、自动重试、历史分页、全局删除、登录设备管理。
+- 支持离线待发送、自动重试、历史分页、全局搜索、全局删除、登录设备管理。
 - macOS/Windows 下载文件进入系统“下载”目录；移动端使用临时目录。
 - 支持浅色/深色模式和青绿/蓝色两套配色，默认“浅色 + 蓝色”。
 - 输入框支持 Cmd/Ctrl+V 直接粘贴文件和图片；粘贴文件时不会把文件名写入输入框。
@@ -43,9 +43,9 @@ main   -> origin/main
 编写本文件前，代码区干净；本次新增内容只有本交接文档。最近一次验证结果：
 
 - `flutter analyze`：通过。
-- `flutter test`：11 项通过。
+- `flutter test`：12 项通过。
 - `npm run build`：通过。
-- `npm test`：16 项通过。
+- `npm test`：17 项通过。
 - Web Release 构建：通过。
 - macOS Release 构建：通过，并使用空 entitlements 做 ad-hoc 签名。
 - iOS、Android、Windows：本机没有完成当前版本的完整构建/真机验证。
@@ -117,6 +117,7 @@ POST   /api/v1/messages
 GET    /api/v1/messages?limit=30
 GET    /api/v1/messages?before=<seq>
 GET    /api/v1/messages?after=<seq>
+GET    /api/v1/messages?q=<text>
 DELETE /api/v1/messages/:id
 DELETE /api/v1/messages
 GET    /api/v1/files/:attachmentId
@@ -185,6 +186,7 @@ app/lib/ui/widgets/empty_state.dart
 app/lib/ui/widgets/account_settings_dialog.dart
 app/lib/ui/widgets/login_devices_dialog.dart
 app/lib/ui/widgets/image_preview_dialog.dart
+app/lib/ui/widgets/search_dialog.dart
 ```
 
 主题：
@@ -389,12 +391,13 @@ COOKIE_SECURE=1
 1. 线上 Node 和 Nginx 尚未追上仓库中的安全修复。部署时应优先处理第 3.3 节。
 2. Web 任意文件粘贴受浏览器能力限制；剪贴板图片支持稳定，系统文件直接粘贴不保证所有浏览器可用。
 3. Web 持久存储权限可能被浏览器拒绝；即使授权，用户手动清理站点数据仍会删除待发送队列。
-4. 没有多用户、频道、权限、端到端加密、全文搜索或后台推送。
+4. 没有多用户、频道、权限、端到端加密或后台推送。
 5. 移动系统挂起 App 后不会实时接收，重新打开后才补齐。
 6. 视频不播放、不转码、不生成缩略图。
 7. 服务端媒体依赖本地磁盘，不适合直接横向扩容到多实例。
 8. SQLite 与媒体目录必须一起备份和恢复。
 9. Windows、Android 需在对应环境完成安装、升级和文件粘贴真机验收。
+10. 搜索当前扫描单账号时间线和附件名；历史量很大时应升级为 SQLite FTS5。
 
 ## 10. 下一任 AI 的建议顺序
 

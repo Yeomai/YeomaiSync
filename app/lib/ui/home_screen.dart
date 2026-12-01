@@ -21,6 +21,7 @@ import 'widgets/home_header.dart';
 import 'widgets/login_devices_dialog.dart';
 import 'widgets/message_card.dart';
 import 'widgets/pending_card.dart';
+import 'widgets/search_dialog.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
@@ -251,6 +252,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
+  Future<void> _showSearch() async {
+    FocusScope.of(context).unfocus();
+    await showDialog<void>(
+      context: context,
+      builder: (_) => const SearchDialog(),
+    );
+  }
+
   Future<void> _clearAllMessages() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -370,6 +379,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   onClearAllMessages: _clearAllMessages,
                   onRefresh: () =>
                       ref.read(syncControllerProvider.notifier).loadLatest(),
+                  onSearch: _showSearch,
                 ),
                 Expanded(
                   child: GestureDetector(

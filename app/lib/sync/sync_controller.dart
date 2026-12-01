@@ -259,6 +259,15 @@ class SyncController extends Notifier<SyncState> {
     }
   }
 
+  Future<MessagePage> searchMessages(String query, {int? before}) async {
+    try {
+      return await _api.searchMessages(query.trim(), before: before);
+    } catch (error) {
+      if (error is ApiException && error.isUnauthorized) _expireSession();
+      rethrow;
+    }
+  }
+
   void _connect() {
     if (!state.loggedIn || _connection.isConnected) return;
     _connection.connect(_api.websocketUrl(), _api.token);
