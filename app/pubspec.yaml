@@ -55,6 +55,7 @@ dependencies:
   idb_shim: ^2.11.3
   pasteboard: ^0.6.2
   web: ^1.1.2
+  url_launcher: ^6.3.3
 dev_dependencies:
   flutter_test:
     sdk: flutter

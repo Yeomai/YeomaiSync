@@ -22,6 +22,7 @@ class HomeHeader extends StatelessWidget {
     required this.onClearAllMessages,
     required this.onRefresh,
     required this.onSearch,
+    required this.onAbout,
   });
 
   final String username;
@@ -39,6 +40,7 @@ class HomeHeader extends StatelessWidget {
   final VoidCallback onClearAllMessages;
   final VoidCallback onRefresh;
   final VoidCallback onSearch;
+  final VoidCallback onAbout;
 
   @override
   Widget build(BuildContext context) {
@@ -167,6 +169,11 @@ class HomeHeader extends StatelessWidget {
                 child: Text('清理所有消息', style: TextStyle(color: scheme.error)),
               ),
               const Divider(height: 1),
+              MenuItemButton(
+                leadingIcon: const Icon(Icons.info_outline_rounded),
+                onPressed: onAbout,
+                child: const Text('关于'),
+              ),
               MenuItemButton(
                 leadingIcon: const Icon(Icons.logout_rounded),
                 onPressed: onLogout,

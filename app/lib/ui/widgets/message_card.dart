@@ -73,54 +73,60 @@ class _MessageCardState extends State<MessageCard> {
                   ]
                 : const [],
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (widget.message.text.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8, right: 6),
-                  child: _TextCard(
-                    text: widget.message.text,
-                    showBorder: widget.message.attachments.isNotEmpty,
-                  ),
-                ),
-              ...widget.message.attachments.map(
-                (attachment) => Padding(
-                  padding: const EdgeInsets.only(bottom: 8, right: 6),
-                  child: _AttachmentCard(
-                    attachment: attachment,
-                    thumbnailUrl: attachment.mime.startsWith('image/')
-                        ? widget.imageUrl(attachment)
-                        : null,
-                    thumbnailHeaders: widget.imageHeaders,
-                    progress: widget.downloadProgressFor(attachment.id),
-                    downloaded: widget.isDownloaded(attachment.id),
-                    onOpen: () => widget.onOpenAttachment(attachment),
-                    onPreview: () => widget.onPreviewImage(attachment),
-                  ),
-                ),
-              ),
-              Row(
-                children: [
-                  Text(
-                    DateFormat('MM-dd HH:mm').format(widget.message.createdAt),
-                    style: TextStyle(
-                      color: scheme.onSurfaceVariant,
-                      fontSize: 11,
-                    ),
-                  ),
-                  const Spacer(),
+          child: SelectionArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (widget.message.text.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: IconButton(
-                      tooltip: '删除记录',
-                      onPressed: widget.onDelete,
-                      icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                    padding: const EdgeInsets.only(bottom: 8, right: 6),
+                    child: _TextCard(
+                      text: widget.message.text,
+                      showBorder: widget.message.attachments.isNotEmpty,
                     ),
                   ),
-                ],
-              ),
-            ],
+                ...widget.message.attachments.map(
+                  (attachment) => Padding(
+                    padding: const EdgeInsets.only(bottom: 8, right: 6),
+                    child: _AttachmentCard(
+                      attachment: attachment,
+                      thumbnailUrl: attachment.mime.startsWith('image/')
+                          ? widget.imageUrl(attachment)
+                          : null,
+                      thumbnailHeaders: widget.imageHeaders,
+                      progress: widget.downloadProgressFor(attachment.id),
+                      downloaded: widget.isDownloaded(attachment.id),
+                      onOpen: () => widget.onOpenAttachment(attachment),
+                      onPreview: () => widget.onPreviewImage(attachment),
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    Text(
+                      DateFormat('MM-dd HH:mm')
+                          .format(widget.message.createdAt),
+                      style: TextStyle(
+                        color: scheme.onSurfaceVariant,
+                        fontSize: 11,
+                      ),
+                    ),
+                    const Spacer(),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: IconButton(
+                        tooltip: '删除记录',
+                        onPressed: widget.onDelete,
+                        icon: const Icon(
+                          Icons.delete_outline_rounded,
+                          size: 20,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),

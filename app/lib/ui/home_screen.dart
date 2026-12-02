@@ -10,6 +10,7 @@ import '../model/message.dart';
 import '../model/picked_file.dart';
 import '../model/pending_message.dart';
 import '../platform/clipboard_files.dart';
+import '../platform/external_links.dart';
 import '../sync/sync_controller.dart';
 import 'startup_controller.dart';
 import 'theme_controller.dart';
@@ -260,6 +261,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
+  Future<void> _openAbout() async {
+    try {
+      await openReleasePage();
+    } catch (_) {
+      if (mounted) _showError('无法打开版本发布页面');
+    }
+  }
+
   Future<void> _clearAllMessages() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -380,6 +389,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   onRefresh: () =>
                       ref.read(syncControllerProvider.notifier).loadLatest(),
                   onSearch: _showSearch,
+                  onAbout: () => unawaited(_openAbout()),
                 ),
                 Expanded(
                   child: GestureDetector(
