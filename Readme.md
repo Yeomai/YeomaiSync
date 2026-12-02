@@ -10,8 +10,10 @@ YeomaiSync 是一个单账号、单共享空间的跨设备同步工具。任意
 - Node.js 24 + SQLite + Nginx，使用宝塔面板部署在单台 Linux 服务器。
 - 单文件上限 50 MB，单条消息最多 4 个附件、总计 200 MB。
 - 原文件保留，不转码、不生成服务端缩略图。
-- 图片可预览；视频及其他文件显示文件卡并提供原文件下载，不包含内嵌媒体播放器。
+- 图片可预览；视频及其他文件显示文件卡并提供原文件下载，不包含内嵌媒体播放器。macOS 和 Windows 下载到系统“下载”文件夹，移动端使用临时目录。
+- 输入框支持直接粘贴剪贴板中的文件和图片；纯文字仍按普通文本粘贴。
 - 离线可编辑和提交，客户端持久化待发送队列，联网后自动重试。
+- 可按消息文字或附件文件名搜索全部历史，结果继续分页加载。
 - 桌面端常驻 Windows 托盘或 macOS 菜单栏，关闭窗口只隐藏。
 - WebSocket 断线重连；移动端后台不保证实时接收，重新打开时补齐。
 
@@ -50,8 +52,8 @@ app/                         Flutter 五端客户端
   lib/model/                 消息、附件和待发送模型
   lib/platform/              托盘、WebSocket、本地文件条件实现
   lib/storage/               原生 SQLite/文件与 Web IndexedDB 队列
-  lib/sync/                  实时同步和离线队列状态机
-  lib/ui/                    登录、时间线、输入区与统一主题
+  lib/sync/                  状态编排、认证、实时连接、待发送队列与附件服务
+  lib/ui/                    页面、统一主题与独立 UI 组件
 server/                      Node.js 服务端
   src/server.ts              Fastify 路由、WebSocket 和媒体服务
   src/auth.ts                密码、会话和 Cookie
@@ -91,6 +93,7 @@ message_attachments   消息附件关系及显示顺序
 | GET | `/api/v1/messages?limit=30` | 获取最近记录 |
 | GET | `/api/v1/messages?before=<seq>` | 获取更早记录 |
 | GET | `/api/v1/messages?after=<seq>` | 补齐断线期间的新记录 |
+| GET | `/api/v1/messages?q=<text>` | 搜索消息文字和附件文件名 |
 | DELETE | `/api/v1/messages/:id` | 全局删除记录 |
 | GET | `/api/v1/files/:attachmentId` | 鉴权下载原文件，支持 Range |
 | GET | `/api/v1/health` | 健康检查 |
@@ -120,6 +123,9 @@ message_attachments   消息附件关系及显示顺序
 ### 6.1 页面与输入
 
 - 首次显示最近 30 条，向上滚动或点击“加载更早记录”继续分页。
+- 顶部搜索按钮可查找全部历史；支持消息文字和附件文件名，结果可继续分页。
+- 消息卡片中的文字支持鼠标选择复制，同时保留一键复制按钮。
+- 三点菜单中的“关于”会打开项目 GitHub Releases 页面。
 - 输入区固定在底部，可输入文字并选择最多 4 个图片或视频。
 - 图片可解码时显示缩略预览；HEIC 等无法解码的格式降级为文件卡。
 - 视频始终为文件卡，不自动下载、不嵌入播放器。
@@ -213,6 +219,8 @@ TRUST_PROXY=1
 COOKIE_SECURE=1
 ```
 
+`TRUST_PROXY=1` 仅信任本机 Nginx 回环代理；Nginx 必须用 `$remote_addr` 覆盖客户端传入的 `X-Forwarded-For`，否则登录限流仍可被伪造 IP 绕过。
+
 `data` 目录必须位于代码发布目录之外，且只有 Node 运行用户可以读写。
 
 ### 8.2 Web 与 Nginx
@@ -298,15 +306,15 @@ IPA 无签名，必须由使用者自行签名后才能真机安装。macOS 和 
 Actions → Build and Release → Run workflow
 ```
 
-工作流会从 `app/pubspec.yaml` 的 `version` 自动读取版本（忽略 `+` 后的构建号），并用于安装包文件名、服务端包名、Git tag 和 Release 标题。修改版本时只需修改 `app/pubspec.yaml`，当前版本为 `1.0.0`，Release 会发布以下包体：
+工作流会从 `app/pubspec.yaml` 的 `version` 自动读取版本（忽略 `+` 后的构建号），并用于安装包文件名、服务端包名、Git tag 和 Release 标题。修改版本时只需修改 `app/pubspec.yaml`，当前版本为 `1.0.3`，Release 会发布以下包体：
 
-- `YeomaiSync-1.0.0-android.apk`
-- `YeomaiSync-1.0.0-windows-x64-setup.exe`
-- `YeomaiSync-1.0.0-macos.dmg`
-- `YeomaiSync-1.0.0-ios-unsigned.ipa`
-- `YeomaiSync-1.0.0-server.tar.gz`
+- `YeomaiSync-1.0.3-android.apk`
+- `YeomaiSync-1.0.3-windows-x64-setup.exe`
+- `YeomaiSync-1.0.3-macos.dmg`
+- `YeomaiSync-1.0.3-ios-unsigned.ipa`
+- `YeomaiSync-1.0.3-server.tar.gz`
 
-服务端包面向 Linux x64 和 Node.js 24，已包含 `server/dist`、生产依赖、`app/build/web` 与 `deploy/`。在服务器执行 `tar -xzf YeomaiSync-1.0.0-server.tar.gz -C /www/wwwroot` 后会得到 `YeomaiSync/` 目录，不需要再运行 npm 构建。首次部署将 `server/.env.example` 复制为 `server/.env` 并填写实际配置，再执行 `npm run account -- set owner` 初始化账号。
+服务端包面向 Linux x64 和 Node.js 24，已包含 `server/dist`、生产依赖、`app/build/web` 与 `deploy/`。在服务器执行 `tar -xzf YeomaiSync-1.0.3-server.tar.gz -C /www/wwwroot` 后会得到 `YeomaiSync/` 目录，不需要再运行 npm 构建。首次部署将 `server/.env.example` 复制为 `server/.env` 并填写实际配置，再执行 `npm run account -- set owner` 初始化账号。
 
 #### Android 签名说明
 
@@ -353,6 +361,7 @@ Windows 和 macOS Release 产物当前也未做代码签名或 Apple 公证，�
 - 断网提交后重启客户端，待发送项仍存在并在联网后只同步一次。
 - 关闭 Windows/macOS 窗口后进程仍在线，托盘可恢复窗口。
 - 滚动时间线能加载更早消息，断线重连后最新页与删除状态正确。
+- 搜索消息文字和附件文件名时只返回匹配记录，并能继续加载更多结果。
 - 删除消息后在线端立即移除，服务端原文件不可再下载。
 - Nginx 可处理 50 MB 上传和长时间 WebSocket 连接。
 - SQLite 与媒体目录位于持久化目录，备份恢复演练成功。
@@ -376,7 +385,6 @@ Windows 和 macOS Release 产物当前也未做代码签名或 Apple 公证，�
 - APNs/FCM 后台推送。
 - 视频播放、视频转码和缩略图服务。
 - 端到端加密。
-- 全文搜索。
 - 完整离线历史浏览。
 - 商店审核、Apple 公证、Windows 代码签名。
 - SQLite 多实例横向扩展。

@@ -157,6 +157,39 @@ function listMessages(
   return { items: rows.map((row) => messageFromRow(db, row)), hasMore };
 }
 
+function searchMessages(
+  db: DatabaseSync,
+  query: string,
+  limit: number,
+  before?: number,
+): { items: Message[]; hasMore: boolean } {
+  // shortcut: this scans the single-account timeline; upgrade to FTS5 if it grows very large.
+  let sql = `
+    SELECT m.id, m.seq, m.text, m.created_at
+    FROM messages m
+    WHERE (
+      instr(lower(m.text), lower(?)) > 0
+      OR EXISTS (
+        SELECT 1
+        FROM message_attachments ma
+        JOIN uploads a ON a.id = ma.attachment_id
+        WHERE ma.message_seq = m.seq
+          AND instr(lower(a.original_name), lower(?)) > 0
+      )
+    )`;
+  const parameters: (string | number)[] = [query, query];
+  if (before != null) {
+    sql += " AND m.seq < ?";
+    parameters.push(before);
+  }
+  sql += " ORDER BY m.seq DESC LIMIT ?";
+  parameters.push(limit + 1);
+  let rows = db.prepare(sql).all(...parameters) as MessageRow[];
+  const hasMore = rows.length > limit;
+  rows = rows.slice(0, limit).reverse();
+  return { items: rows.map((row) => messageFromRow(db, row)), hasMore };
+}
+
 function authenticate(db: DatabaseSync, request: FastifyRequest) {
   const session = sessionFromRequest(db, request);
   if (!session) throw new ApiError(401, "unauthorized", "请先登录");
@@ -296,8 +329,25 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
   );
 
   const hub = createWebSocketHub(app, db);
+  const cleanupStaleTempFiles = async () => {
+    try {
+      const tempDir = path.join(config.dataDir, "tmp");
+      const cutoff = Date.now() - 60 * 60 * 1000;
+      for (const entry of await fs.promises.readdir(tempDir, {
+        withFileTypes: true,
+      })) {
+        if (!entry.isFile() || !entry.name.endsWith(".part")) continue;
+        const filePath = path.join(tempDir, entry.name);
+        const stat = await fs.promises.stat(filePath).catch(() => null);
+        if (stat && stat.mtimeMs < cutoff) await removeFile(filePath, app.log);
+      }
+    } catch (error) {
+      app.log.warn({ err: error }, "failed to clean stale temporary files");
+    }
+  };
 
   app.addHook("onReady", async () => {
+    await cleanupStaleTempFiles();
     const now = new Date().toISOString();
     const stale = db
       .prepare(
@@ -315,6 +365,7 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
   });
 
   const cleanupTimer = setInterval(async () => {
+    await cleanupStaleTempFiles();
     const stale = db
       .prepare(
         "SELECT id, stored_name FROM uploads WHERE status = 'pending' AND created_at < ?",
@@ -589,83 +640,88 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
       const handle = await fs.promises.open(tempPath, "wx");
       const hash = createHash("sha256");
       let size = 0;
+      let moved = false;
       try {
-        for await (const chunk of body) {
-          const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          size += bytes.length;
-          if (size > config.maxUploadBytes) {
-            throw new ApiError(413, "file_too_large", "单个附件不能超过 50 MB");
+        try {
+          for await (const chunk of body) {
+            const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            size += bytes.length;
+            if (size > config.maxUploadBytes) {
+              throw new ApiError(413, "file_too_large", "单个附件不能超过 50 MB");
+            }
+            if (Number(usage.size) + size > config.maxStorageBytes) {
+              throw new ApiError(507, "storage_full", "服务器存储空间不足");
+            }
+            hash.update(bytes);
+            await handle.write(bytes);
           }
-          if (Number(usage.size) + size > config.maxStorageBytes) {
-            throw new ApiError(507, "storage_full", "服务器存储空间不足");
-          }
-          hash.update(bytes);
-          await handle.write(bytes);
+        } finally {
+          await handle.close();
         }
-      } finally {
-        await handle.close();
-      }
-      if (size === 0) {
-        await fs.promises.unlink(tempPath).catch(() => undefined);
-        throw new ApiError(400, "empty_file", "附件内容为空");
-      }
+        if (size === 0) {
+          throw new ApiError(400, "empty_file", "附件内容为空");
+        }
 
-      const originalName = decodeFileName(
-        typeof request.headers["x-file-name"] === "string"
-          ? request.headers["x-file-name"]
-          : undefined,
-      );
-      const detected = await fileTypeFromFile(tempPath);
-      const fallbackExtension = path
-        .extname(originalName)
-        .slice(1)
-        .toLowerCase()
-        .replace(/[^a-z0-9]/g, "")
-        .slice(0, 10);
-      const extension = detected?.ext ?? (fallbackExtension || "bin");
-      const mime =
-        detected?.mime === "image/svg+xml"
-          ? "application/octet-stream"
-          : detected?.mime ?? "application/octet-stream";
-      const storedName = `${uploadId}.${extension}`;
-      const finalPath = mediaFilePath(config, storedName);
-      await fs.promises.rename(tempPath, finalPath);
-      const createdAt = new Date().toISOString();
-      try {
-        db.prepare(
-          `INSERT INTO uploads
-           (id, original_name, mime, size, stored_name, sha256, status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
-        ).run(
-          uploadId,
-          originalName,
+        const originalName = decodeFileName(
+          typeof request.headers["x-file-name"] === "string"
+            ? request.headers["x-file-name"]
+            : undefined,
+        );
+        const detected = await fileTypeFromFile(tempPath);
+        const fallbackExtension = path
+          .extname(originalName)
+          .slice(1)
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, "")
+          .slice(0, 10);
+        const extension = detected?.ext ?? (fallbackExtension || "bin");
+        const mime =
+          detected?.mime === "image/svg+xml"
+            ? "application/octet-stream"
+            : detected?.mime ?? "application/octet-stream";
+        const storedName = `${uploadId}.${extension}`;
+        const finalPath = mediaFilePath(config, storedName);
+        await fs.promises.rename(tempPath, finalPath);
+        moved = true;
+        const createdAt = new Date().toISOString();
+        try {
+          db.prepare(
+            `INSERT INTO uploads
+             (id, original_name, mime, size, stored_name, sha256, status, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+          ).run(
+            uploadId,
+            originalName,
+            mime,
+            size,
+            storedName,
+            hash.digest("hex"),
+            createdAt,
+          );
+        } catch (error) {
+          await fs.promises.unlink(finalPath).catch(() => undefined);
+          const duplicate = db
+            .prepare(`SELECT ${UPLOAD_COLUMNS} FROM uploads WHERE id = ?`)
+            .get(uploadId) as UploadRecord | undefined;
+          if (duplicate) {
+            return {
+              id: duplicate.id,
+              name: duplicate.originalName,
+              mime: duplicate.mime,
+              size: Number(duplicate.size),
+            };
+          }
+          throw error;
+        }
+        return reply.code(201).send({
+          id: uploadId,
+          name: originalName,
           mime,
           size,
-          storedName,
-          hash.digest("hex"),
-          createdAt,
-        );
-      } catch (error) {
-        await fs.promises.unlink(finalPath).catch(() => undefined);
-        const duplicate = db
-          .prepare(`SELECT ${UPLOAD_COLUMNS} FROM uploads WHERE id = ?`)
-          .get(uploadId) as UploadRecord | undefined;
-        if (duplicate) {
-          return {
-            id: duplicate.id,
-            name: duplicate.originalName,
-            mime: duplicate.mime,
-            size: Number(duplicate.size),
-          };
-        }
-        throw error;
+        });
+      } finally {
+        if (!moved) await removeFile(tempPath, app.log);
       }
-      return reply.code(201).send({
-        id: uploadId,
-        name: originalName,
-        mime,
-        size,
-      });
     },
   );
 
@@ -674,9 +730,6 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
   }>("/api/v1/messages", async (request, reply) => {
     authenticate(db, request);
     const id = assertUuid(request.body?.id, "id");
-    const existing = getMessageById(db, id);
-    if (existing) return reply.code(200).send(existing);
-
     const text = typeof request.body?.text === "string" ? request.body.text : "";
     const attachmentIds = request.body?.attachmentIds ?? [];
     if (!Array.isArray(attachmentIds) || attachmentIds.length > 4) {
@@ -693,6 +746,24 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
     );
     if (new Set(ids).size !== ids.length) {
       throw new ApiError(400, "duplicate_attachment", "附件 ID 不能重复");
+    }
+
+    const existing = getMessageById(db, id);
+    if (existing) {
+      const sameContent =
+        existing.text === text &&
+        existing.attachments.length === ids.length &&
+        existing.attachments.every(
+          (attachment, index) => attachment.id === ids[index],
+        );
+      if (!sameContent) {
+        throw new ApiError(
+          409,
+          "idempotency_conflict",
+          "消息 ID 已存在，但请求内容不一致",
+        );
+      }
+      return reply.code(200).send(existing);
     }
 
     const uploads = ids.map((attachmentId) => {
@@ -741,7 +812,12 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
   });
 
   app.get<{
-    Querystring: { limit?: string; before?: string; after?: string };
+    Querystring: {
+      limit?: string;
+      before?: string;
+      after?: string;
+      q?: unknown;
+    };
   }>("/api/v1/messages", async (request) => {
     authenticate(db, request);
     const limitValue = queryInteger(request.query.limit, "limit") ?? 30;
@@ -752,6 +828,22 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
     const after = queryInteger(request.query.after, "after");
     if (before != null && after != null) {
       throw new ApiError(400, "invalid_query", "before 和 after 不能同时使用");
+    }
+    if (request.query.q != null) {
+      if (typeof request.query.q !== "string") {
+        throw new ApiError(400, "invalid_query", "搜索内容格式不合法");
+      }
+      const query = request.query.q.trim();
+      if (!query) {
+        throw new ApiError(400, "invalid_query", "搜索内容不能为空");
+      }
+      if (query.length > 100) {
+        throw new ApiError(400, "invalid_query", "搜索内容不能超过 100 个字符");
+      }
+      if (after != null) {
+        throw new ApiError(400, "invalid_query", "搜索不支持 after 参数");
+      }
+      return searchMessages(db, query, limitValue, before);
     }
     return listMessages(db, limitValue, before, after);
   });
@@ -856,16 +948,40 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
         reply.header("Content-Length", stat.size);
         return reply.send(fs.createReadStream(filePath));
       }
-      const match = /^bytes=(\d+)-(\d*)$/.exec(range);
+      const match = /^bytes=(\d*)-(\d*)$/.exec(range);
       if (!match) {
         reply.header("Content-Range", `bytes */${stat.size}`);
-        throw new ApiError(416, "invalid_range", "Range 请求不合法");
+        return reply.code(416).send();
       }
-      const start = Number(match[1]);
-      const end = match[2] ? Math.min(Number(match[2]), stat.size - 1) : stat.size - 1;
-      if (start >= stat.size || end < start) {
+      const startValue = match[1];
+      const endValue = match[2];
+      let start: number;
+      let end: number;
+      if (!startValue && !endValue) {
         reply.header("Content-Range", `bytes */${stat.size}`);
-        throw new ApiError(416, "invalid_range", "Range 请求超出文件范围");
+        return reply.code(416).send();
+      } else if (!startValue) {
+        const suffixLength = Number(endValue);
+        if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) {
+          reply.header("Content-Range", `bytes */${stat.size}`);
+          return reply.code(416).send();
+        }
+        start = Math.max(stat.size - suffixLength, 0);
+        end = stat.size - 1;
+      } else {
+        start = Number(startValue);
+        end = endValue
+          ? Math.min(Number(endValue), stat.size - 1)
+          : stat.size - 1;
+        if (
+          !Number.isSafeInteger(start) ||
+          (endValue && !Number.isSafeInteger(end)) ||
+          start >= stat.size ||
+          end < start
+        ) {
+          reply.header("Content-Range", `bytes */${stat.size}`);
+          return reply.code(416).send();
+        }
       }
       reply.code(206);
       reply.header("Content-Range", `bytes ${start}-${end}/${stat.size}`);

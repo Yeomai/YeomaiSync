@@ -5,7 +5,7 @@ export type Config = {
   port: number;
   dataDir: string;
   publicOrigin: string;
-  trustProxy: boolean;
+  trustProxy: boolean | string | string[];
   cookieSecure: boolean;
   maxUploadBytes: number;
   maxMessageBytes: number;
@@ -26,6 +26,14 @@ function integer(name: string, fallback: number): number {
   return parsed;
 }
 
+function trustProxySetting(value: string | undefined): boolean | string {
+  if (value == null || value === "" || value === "0" || value === "false") {
+    return false;
+  }
+  if (value === "1" || value === "true") return "loopback";
+  return value;
+}
+
 export function loadConfig(overrides: Partial<Config> = {}): Config {
   const dataDir = path.resolve(
     overrides.dataDir ?? process.env.DATA_DIR ?? path.resolve(process.cwd(), "data"),
@@ -38,7 +46,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
       overrides.publicOrigin ?? process.env.PUBLIC_ORIGIN ?? "http://127.0.0.1:2501",
     trustProxy:
       overrides.trustProxy ??
-      (process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true"),
+      trustProxySetting(process.env.TRUST_PROXY),
     cookieSecure:
       overrides.cookieSecure ??
       (process.env.COOKIE_SECURE === "1" || process.env.COOKIE_SECURE === "true"),

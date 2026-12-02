@@ -19,8 +19,18 @@ String _attachmentPath(Directory directory, Attachment attachment) {
   return p.join(directory.path, '${attachment.id}-${_safeName(attachment)}');
 }
 
+Future<Directory> _attachmentDirectory() async {
+  if (defaultTargetPlatform == TargetPlatform.macOS ||
+      defaultTargetPlatform == TargetPlatform.windows) {
+    final downloads = await getDownloadsDirectory();
+    if (downloads != null) return downloads;
+    throw const ApiException('无法获取系统下载目录');
+  }
+  return getTemporaryDirectory();
+}
+
 Future<File?> _completeDownload(Attachment attachment) async {
-  final directory = await getTemporaryDirectory();
+  final directory = await _attachmentDirectory();
   final file = File(_attachmentPath(directory, attachment));
   final stat = await file.stat();
   if (stat.type == FileSystemEntityType.file && stat.size == attachment.size) {
@@ -83,7 +93,7 @@ Future<void> openAttachment(
   Attachment attachment, {
   void Function(int received, int total)? onProgress,
 }) async {
-  final directory = await getTemporaryDirectory();
+  final directory = await _attachmentDirectory();
   final path = _attachmentPath(directory, attachment);
   if (await _completeDownload(attachment) == null) {
     await api.downloadAttachmentToPath(

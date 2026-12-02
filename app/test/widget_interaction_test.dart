@@ -1,0 +1,82 @@
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:yeomai_sync/model/message.dart';
+import 'package:yeomai_sync/platform/external_links.dart';
+import 'package:yeomai_sync/sync/sync_controller.dart';
+import 'package:yeomai_sync/ui/theme.dart';
+import 'package:yeomai_sync/ui/widgets/home_header.dart';
+import 'package:yeomai_sync/ui/widgets/message_card.dart';
+
+void main() {
+  test('release page targets the public GitHub releases', () {
+    expect(
+      releasePageUri.toString(),
+      'https://github.com/Yeomai/YeomaiSync/releases',
+    );
+  });
+
+  testWidgets('about menu invokes its action', (tester) async {
+    var opened = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HomeHeader(
+            username: 'owner',
+            connection: ConnectionStatus.online,
+            onLogout: () {},
+            onEditAccount: () {},
+            themeMode: ThemeMode.light,
+            onThemeChanged: (_) {},
+            palette: AppPalette.blue,
+            onPaletteChanged: (_) {},
+            startupSupported: false,
+            startupEnabled: false,
+            onToggleStartup: () {},
+            onShowLoginDevices: () {},
+            onClearAllMessages: () {},
+            onRefresh: () {},
+            onSearch: () {},
+            onAbout: () => opened = true,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('关于'));
+    await tester.pumpAndSettle();
+
+    expect(opened, isTrue);
+  });
+
+  testWidgets('message card text is directly selectable', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MessageCard(
+            message: Message(
+              id: 'message',
+              seq: 1,
+              text: '可直接选中的文字',
+              attachments: const [],
+              createdAt: DateTime.utc(2026),
+            ),
+            onOpenAttachment: (_) {},
+            onPreviewImage: (_) async => Uint8List(0),
+            onDelete: () {},
+            imageUrl: (_) => '',
+            imageHeaders: const {},
+            downloadProgressFor: (_) => null,
+            isDownloaded: (_) => false,
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byType(SelectionArea), findsOneWidget);
+    expect(find.text('可直接选中的文字'), findsOneWidget);
+  });
+}

@@ -1,12 +1,7 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:mime/mime.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:uuid/uuid.dart';
-import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../api/api_client.dart';
 import '../api/credential_store.dart';
@@ -15,105 +10,27 @@ import '../model/message.dart';
 import '../model/picked_file.dart';
 import '../model/pending_message.dart';
 import '../platform/desktop_shell.dart';
-import '../platform/file_actions.dart' as files;
-import '../platform/socket_connector.dart';
 import '../storage/queue_store.dart';
+import 'attachment_service.dart';
+import 'outbox_service.dart';
+import 'realtime_connection.dart';
+import 'session_service.dart';
+import 'sync_state.dart';
 
-enum ConnectionStatus { connecting, online, offline }
-
-class SyncState {
-  const SyncState({
-    this.bootstrapped = false,
-    this.loggedIn = false,
-    this.username,
-    this.serverUrl = '',
-    this.messages = const [],
-    this.pending = const [],
-    this.pendingStatus = const {},
-    this.pendingErrors = const {},
-    this.downloadProgress = const {},
-    this.downloadedAttachments = const {},
-    this.connection = ConnectionStatus.offline,
-    this.loading = false,
-    this.loadingMore = false,
-    this.hasMore = false,
-    this.error,
-  });
-
-  final bool bootstrapped;
-  final bool loggedIn;
-  final String? username;
-  final String serverUrl;
-  final List<Message> messages;
-  final List<PendingMessage> pending;
-  final Map<String, PendingStatus> pendingStatus;
-  final Map<String, String> pendingErrors;
-  final Map<String, double> downloadProgress;
-  final Set<String> downloadedAttachments;
-  final ConnectionStatus connection;
-  final bool loading;
-  final bool loadingMore;
-  final bool hasMore;
-  final String? error;
-
-  bool get online => connection == ConnectionStatus.online;
-
-  SyncState copyWith({
-    bool? bootstrapped,
-    bool? loggedIn,
-    String? username,
-    String? serverUrl,
-    List<Message>? messages,
-    List<PendingMessage>? pending,
-    Map<String, PendingStatus>? pendingStatus,
-    Map<String, String>? pendingErrors,
-    Map<String, double>? downloadProgress,
-    Set<String>? downloadedAttachments,
-    ConnectionStatus? connection,
-    bool? loading,
-    bool? loadingMore,
-    bool? hasMore,
-    String? error,
-    bool clearError = false,
-  }) {
-    return SyncState(
-      bootstrapped: bootstrapped ?? this.bootstrapped,
-      loggedIn: loggedIn ?? this.loggedIn,
-      username: username ?? this.username,
-      serverUrl: serverUrl ?? this.serverUrl,
-      messages: messages ?? this.messages,
-      pending: pending ?? this.pending,
-      pendingStatus: pendingStatus ?? this.pendingStatus,
-      pendingErrors: pendingErrors ?? this.pendingErrors,
-      downloadProgress: downloadProgress ?? this.downloadProgress,
-      downloadedAttachments:
-          downloadedAttachments ?? this.downloadedAttachments,
-      connection: connection ?? this.connection,
-      loading: loading ?? this.loading,
-      loadingMore: loadingMore ?? this.loadingMore,
-      hasMore: hasMore ?? this.hasMore,
-      error: clearError ? null : error ?? this.error,
-    );
-  }
-}
+export 'realtime_connection.dart' show ConnectionStatus;
+export 'sync_state.dart' show SyncState;
 
 final syncControllerProvider = NotifierProvider<SyncController, SyncState>(
   SyncController.new,
 );
 
 class SyncController extends Notifier<SyncState> {
-  static const _serverKey = 'server_url';
-  static const _usernameKey = 'last_username';
-  static const _maxAttachment = 50 * 1024 * 1024;
-  static const _maxMessage = 200 * 1024 * 1024;
-
   late final QueueStore _queue;
   late ApiClient _api;
-  final _uuid = const Uuid();
-  WebSocketChannel? _socket;
-  StreamSubscription<dynamic>? _socketSubscription;
-  Timer? _reconnectTimer;
-  int _reconnectAttempt = 0;
+  late SessionService _session;
+  late OutboxService _outbox;
+  late AttachmentService _attachments;
+  late final RealtimeConnection _connection;
   bool _flushing = false;
   bool _disposed = false;
 
@@ -124,6 +41,15 @@ class SyncController extends Notifier<SyncState> {
       baseUrl: ApiClient.defaultServerUrl(),
       credentials: CredentialStore(),
     );
+    _session = SessionService(_api);
+    _outbox = OutboxService(queue: _queue, api: _api);
+    _attachments = AttachmentService(_api);
+    _connection = RealtimeConnection(
+      onStatus: (status) {
+        if (!_disposed) state = state.copyWith(connection: status);
+      },
+      onEvent: _onConnectionEvent,
+    );
     ref.onDispose(_dispose);
     Future<void>.microtask(_bootstrap);
     return SyncState(serverUrl: ApiClient.defaultServerUrl());
@@ -131,12 +57,15 @@ class SyncController extends Notifier<SyncState> {
 
   Future<void> _bootstrap() async {
     try {
-      final preferences = await SharedPreferences.getInstance();
-      final savedServer = preferences.getString(_serverKey);
+      final savedServer = await _session.savedServer();
       final serverUrl = kIsWeb
           ? ApiClient.defaultServerUrl()
           : savedServer ?? ApiClient.defaultServerUrl();
       _api = ApiClient(baseUrl: serverUrl, credentials: CredentialStore());
+      _session = SessionService(_api);
+      _outbox = OutboxService(queue: _queue, api: _api);
+      _attachments = AttachmentService(_api);
+      final persistent = await _queue.ensurePersistent();
       final pending = await _queue.loadAll();
       state = state.copyWith(
         serverUrl: serverUrl,
@@ -153,24 +82,18 @@ class SyncController extends Notifier<SyncState> {
               item.id: '连续失败 ${PendingMessage.maxFailures} 次，已跳过',
         },
       );
-
-      bool authenticated = false;
-      try {
-        authenticated = await _api.restoreSession();
-      } on ApiException {
-        authenticated =
-            (!kIsWeb && _api.token != null) ||
-            (kIsWeb && preferences.getString(_usernameKey) != null);
+      if (kIsWeb && !persistent && pending.isNotEmpty) {
+        state = state.copyWith(error: '浏览器未授予持久存储，离线待发送内容可能被清理');
       }
+
+      final restored = await _session.restore();
       if (_disposed) return;
       state = state.copyWith(
         bootstrapped: true,
-        loggedIn: authenticated,
-        username: authenticated
-            ? _api.username ?? preferences.getString(_usernameKey) ?? '已登录'
-            : null,
+        loggedIn: restored.authenticated,
+        username: restored.username,
       );
-      if (authenticated) {
+      if (restored.authenticated) {
         await DesktopShell.authenticatedChanged(true);
         await _refreshLatest();
         _connect();
@@ -195,13 +118,17 @@ class SyncController extends Notifier<SyncState> {
         serverUrl: normalized,
       );
       _api = ApiClient(baseUrl: normalized, credentials: CredentialStore());
-      await _api.login(normalized, username, password);
-      final preferences = await SharedPreferences.getInstance();
-      await preferences.setString(_serverKey, normalized);
-      await preferences.setString(_usernameKey, _api.username ?? username);
+      _session = SessionService(_api);
+      _outbox = OutboxService(queue: _queue, api: _api);
+      _attachments = AttachmentService(_api);
+      final resolvedUsername = await _session.login(
+        normalized,
+        username,
+        password,
+      );
       state = state.copyWith(
         loggedIn: true,
-        username: _api.username ?? username,
+        username: resolvedUsername,
         loading: false,
       );
       await _refreshLatest();
@@ -218,7 +145,7 @@ class SyncController extends Notifier<SyncState> {
       return false;
     }
     _closeSocket();
-    await _api.logout();
+    await _session.logout();
     state = state.copyWith(
       loggedIn: false,
       username: null,
@@ -242,12 +169,12 @@ class SyncController extends Notifier<SyncState> {
       return '新密码至少需要 8 个字符';
     }
     try {
-      await _api.updateAccount(
+      final resolvedUsername = await _session.updateAccount(
         currentPassword: currentPassword,
         username: cleanUsername,
         newPassword: newPassword,
       );
-      state = state.copyWith(username: _api.username ?? cleanUsername);
+      state = state.copyWith(username: resolvedUsername);
       _closeSocket();
       _connect();
       return null;
@@ -265,7 +192,7 @@ class SyncController extends Notifier<SyncState> {
     if (!state.loggedIn) return;
     await _refreshDownloadedAttachments();
     await _refreshLatest();
-    if (_socket == null) {
+    if (!_connection.isConnected) {
       _connect();
     } else {
       unawaited(_flushQueue());
@@ -281,7 +208,7 @@ class SyncController extends Notifier<SyncState> {
         .expand((message) => message.attachments)
         .toList(growable: false);
     try {
-      final downloaded = await files.downloadedAttachmentIds(
+      final downloaded = await _attachments.downloadedIds(
         attachments,
         state.downloadedAttachments,
       );
@@ -332,63 +259,45 @@ class SyncController extends Notifier<SyncState> {
     }
   }
 
-  void _connect() {
-    if (!state.loggedIn || _socket != null) return;
-    _reconnectTimer?.cancel();
-    state = state.copyWith(connection: ConnectionStatus.connecting);
+  Future<MessagePage> searchMessages(String query, {int? before}) async {
     try {
-      final channel = connectSocket(_api.websocketUrl(), _api.token);
-      _socket = channel;
-      unawaited(
-        channel.ready.catchError((Object error) {
-          _socketLost();
-        }),
-      );
-      _socketSubscription = channel.stream.listen(
-        _onSocketData,
-        onError: (_) => _socketLost(),
-        onDone: _socketLost,
-        cancelOnError: true,
-      );
-    } catch (_) {
-      _socketLost();
+      return await _api.searchMessages(query.trim(), before: before);
+    } catch (error) {
+      if (error is ApiException && error.isUnauthorized) _expireSession();
+      rethrow;
     }
   }
 
-  void _onSocketData(dynamic raw) {
-    try {
-      final event = jsonDecode(raw as String) as Map<String, dynamic>;
-      switch (event['type']) {
-        case 'ready':
-          _reconnectAttempt = 0;
-          state = state.copyWith(
-            connection: ConnectionStatus.online,
-            clearError: true,
-          );
-          unawaited(_refreshLatest());
-          unawaited(_flushQueue());
-        case 'message.created':
-          final message = Message.fromJson(
-            event['message'] as Map<String, dynamic>,
-          );
-          _upsertMessage(message);
-        case 'message.deleted':
-          final id = event['id'] as String;
-          state = state.copyWith(
-            messages: state.messages
-                .where((message) => message.id != id)
-                .toList(growable: false),
-          );
-        case 'session.revoked':
-          _expireSession();
-        case 'messages.cleared':
-          state = state.copyWith(
-            messages: const [],
-            downloadedAttachments: const {},
-          );
-      }
-    } catch (_) {
-      // Ignore malformed realtime frames and keep the connection alive.
+  void _connect() {
+    if (!state.loggedIn || _connection.isConnected) return;
+    _connection.connect(_api.websocketUrl(), _api.token);
+  }
+
+  void _onConnectionEvent(Map<String, dynamic> event) {
+    switch (event['type']) {
+      case 'ready':
+        state = state.copyWith(clearError: true);
+        unawaited(_refreshLatest());
+        unawaited(_flushQueue());
+      case 'message.created':
+        final message = Message.fromJson(
+          event['message'] as Map<String, dynamic>,
+        );
+        _upsertMessage(message);
+      case 'message.deleted':
+        final id = event['id'] as String;
+        state = state.copyWith(
+          messages: state.messages
+              .where((message) => message.id != id)
+              .toList(growable: false),
+        );
+      case 'session.revoked':
+        _expireSession();
+      case 'messages.cleared':
+        state = state.copyWith(
+          messages: const [],
+          downloadedAttachments: const {},
+        );
     }
   }
 
@@ -401,84 +310,26 @@ class SyncController extends Notifier<SyncState> {
     unawaited(_refreshDownloadedAttachments());
   }
 
-  void _socketLost() {
-    _socketSubscription?.cancel();
-    _socket = null;
-    if (_disposed || !state.loggedIn) return;
-    state = state.copyWith(connection: ConnectionStatus.offline);
-    _reconnectTimer?.cancel();
-    final seconds = (1 << _reconnectAttempt.clamp(0, 5)).clamp(1, 30);
-    _reconnectAttempt++;
-    _reconnectTimer = Timer(Duration(seconds: seconds), _connect);
-  }
+  void _socketLost() => _connection.lost();
 
   Future<bool> queueMessage(String text, List<PickedFile> pickedFiles) async {
-    final cleanText = text.trimRight();
-    final skippedFiles = pickedFiles
-        .where((file) => file.size == 0)
-        .toList(growable: false);
-    final sendableFiles = pickedFiles
-        .where((file) => file.size > 0)
-        .toList(growable: false);
-    if (cleanText.trim().isEmpty && sendableFiles.isEmpty) {
-      state = state.copyWith(
-        error: skippedFiles.isEmpty
-            ? '消息不能为空'
-            : '${skippedZeroByteMessage(skippedFiles.map((file) => file.name))}，消息未发送',
-      );
-      return false;
-    }
-    if (sendableFiles.length > 4) {
-      state = state.copyWith(error: '每条消息最多包含 4 个附件');
-      return false;
-    }
-    if (cleanText.length > 10000) {
-      state = state.copyWith(error: '文字不能超过 10000 个字符');
-      return false;
-    }
-    final total = sendableFiles.fold<int>(0, (sum, file) => sum + file.size);
-    if (sendableFiles.any((file) => file.size > _maxAttachment)) {
-      state = state.copyWith(error: '单个附件不能超过 50 MB');
-      return false;
-    }
-    if (total > _maxMessage) {
-      state = state.copyWith(error: '单条消息附件总计不能超过 200 MB');
-      return false;
-    }
-
-    final attachments = sendableFiles
-        .map(
-          (file) => PendingAttachment(
-            id: _uuid.v7(),
-            name: file.name,
-            mime:
-                lookupMimeType(file.name, headerBytes: file.bytes) ??
-                'application/octet-stream',
-            size: file.size,
-            path: file.path,
-            bytes: file.bytes,
-          ),
-        )
-        .toList(growable: false);
-    final message = PendingMessage(
-      id: _uuid.v7(),
-      text: cleanText,
-      createdAt: DateTime.now(),
-      attachments: attachments,
-    );
     try {
-      final staged = await _queue.stage(message);
-      await _queue.save(staged);
+      final prepared = await _outbox.prepare(text, pickedFiles, state.pending);
+      final message = prepared.message;
       state = state.copyWith(
-        pending: [...state.pending, staged],
+        pending: [...state.pending, message],
         pendingStatus: {
           ...state.pendingStatus,
-          staged.id: PendingStatus.queued,
+          message.id: PendingStatus.queued,
         },
-        clearError: skippedFiles.isEmpty,
-        error: skippedFiles.isEmpty
-            ? null
-            : skippedZeroByteMessage(skippedFiles.map((file) => file.name)),
+        clearError:
+            prepared.skippedNames.isEmpty &&
+            prepared.persistenceWarning == null,
+        error: [
+          if (prepared.skippedNames.isNotEmpty)
+            skippedZeroByteMessage(prepared.skippedNames),
+          ?prepared.persistenceWarning,
+        ].join('；'),
       );
       if (state.online) {
         unawaited(_flushQueue());
@@ -507,29 +358,12 @@ class SyncController extends Notifier<SyncState> {
         }
         _setPendingStatus(pending.id, PendingStatus.uploading);
         try {
-          final sentAttachments = <PendingAttachment>[];
-          final skippedNames = <String>[];
-          for (final attachment in pending.attachments) {
-            if (attachment.size == 0) {
-              skippedNames.add(attachment.name);
-              continue;
-            }
-            try {
-              await _api.uploadAttachment(attachment);
-              sentAttachments.add(attachment);
-            } on ApiException catch (error) {
-              if (error.code == 'empty_file') {
-                skippedNames.add(attachment.name);
-                continue;
-              }
-              rethrow;
-            }
-          }
-          if (pending.text.trim().isEmpty && sentAttachments.isEmpty) {
+          final uploaded = await _outbox.uploadAttachments(pending);
+          if (pending.text.trim().isEmpty && uploaded.sent.isEmpty) {
             await _queue.remove(pending.id);
-            final notice = skippedNames.isEmpty
+            final notice = uploaded.skippedNames.isEmpty
                 ? '消息没有可发送内容，已跳过'
-                : '${skippedZeroByteMessage(skippedNames)}，消息未发送';
+                : '${skippedZeroByteMessage(uploaded.skippedNames)}，消息未发送';
             state = state.copyWith(
               pending: state.pending
                   .where((item) => item.id != pending.id)
@@ -540,12 +374,12 @@ class SyncController extends Notifier<SyncState> {
             );
             continue;
           }
-          final created = await _api.createMessage(pending, sentAttachments);
+          final created = await _api.createMessage(pending, uploaded.sent);
           _upsertMessage(created);
           await _queue.remove(pending.id);
-          final skippedMessage = skippedNames.isEmpty
+          final skippedMessage = uploaded.skippedNames.isEmpty
               ? null
-              : skippedZeroByteMessage(skippedNames);
+              : skippedZeroByteMessage(uploaded.skippedNames);
           state = state.copyWith(
             pending: state.pending
                 .where((item) => item.id != pending.id)
@@ -672,11 +506,11 @@ class SyncController extends Notifier<SyncState> {
     }
   }
 
-  Future<List<LoginSession>> loginSessions() => _api.loginSessions();
+  Future<List<LoginSession>> loginSessions() => _session.loginSessions();
 
   Future<String?> revokeLoginSession(String id) async {
     try {
-      await _api.revokeLoginSession(id);
+      await _session.revokeLoginSession(id);
       return null;
     } catch (error) {
       return _messageFor(error);
@@ -688,9 +522,9 @@ class SyncController extends Notifier<SyncState> {
     if (kIsWeb) {
       try {
         if (state.downloadedAttachments.contains(attachment.id)) {
-          await files.openDownloadedAttachment(_api, attachment);
+          await _attachments.openDownloaded(attachment);
         } else {
-          await files.openAttachment(_api, attachment);
+          await _attachments.download(attachment);
           _setAttachmentDownloaded(attachment.id, true);
         }
       } catch (error) {
@@ -699,12 +533,12 @@ class SyncController extends Notifier<SyncState> {
       return;
     }
     try {
-      final downloaded = await files.downloadedAttachmentIds([
+      final downloaded = await _attachments.downloadedIds([
         attachment,
       ], state.downloadedAttachments);
       if (downloaded.contains(attachment.id)) {
         _setAttachmentDownloaded(attachment.id, true);
-        await files.openDownloadedAttachment(_api, attachment);
+        await _attachments.openDownloaded(attachment);
         return;
       }
       _setAttachmentDownloaded(attachment.id, false);
@@ -715,8 +549,7 @@ class SyncController extends Notifier<SyncState> {
     }
     _updateDownload(attachment.id, 0);
     try {
-      await files.openAttachment(
-        _api,
+      await _attachments.download(
         attachment,
         onProgress: (received, total) {
           if (total > 0) _updateDownload(attachment.id, received / total);
@@ -742,7 +575,7 @@ class SyncController extends Notifier<SyncState> {
   }
 
   Future<Uint8List> previewImage(Attachment attachment) {
-    return _api.downloadAttachment(attachment.id);
+    return _attachments.preview(attachment);
   }
 
   void _updateDownload(String id, double? progress) {
@@ -757,7 +590,7 @@ class SyncController extends Notifier<SyncState> {
 
   void _expireSession() {
     _closeSocket();
-    unawaited(_api.forgetSession());
+    unawaited(_session.forget());
     state = state.copyWith(
       loggedIn: false,
       username: null,
@@ -778,12 +611,7 @@ class SyncController extends Notifier<SyncState> {
   }
 
   void _closeSocket() {
-    _reconnectTimer?.cancel();
-    _reconnectTimer = null;
-    _socketSubscription?.cancel();
-    _socketSubscription = null;
-    _socket?.sink.close();
-    _socket = null;
+    _connection.disconnect();
   }
 
   void _dispose() {

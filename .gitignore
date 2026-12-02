@@ -8,6 +8,7 @@
 # Local configuration and secrets
 .env
 .env.*
+内部开发测试文档.md
 !.env.example
 !**/.env.example
 .npmrc
