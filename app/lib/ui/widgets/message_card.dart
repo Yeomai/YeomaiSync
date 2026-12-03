@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'dart:ui' show PathMetric;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -159,86 +158,89 @@ class _MessageCardState extends State<MessageCard>
                       ]
                     : const [],
               ),
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onSecondaryTapUp: (details) =>
-                    unawaited(_showContextMenu(details.globalPosition)),
-                child: Listener(
-                  behavior: HitTestBehavior.opaque,
-                  onPointerDown: (event) {
-                    if (event.buttons & kSecondaryMouseButton != 0) {
-                      unawaited(_showContextMenu(event.position));
-                    }
-                  },
-                  child: SelectionArea(
-                    contextMenuBuilder: (context, _) => const SizedBox.shrink(),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+              child: SelectionArea(
+                contextMenuBuilder: (context, _) => const SizedBox.shrink(),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (widget.isFavorite)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: const Icon(
+                          Icons.star_rounded,
+                          size: 18,
+                          color: Color(0xFFF5B942),
+                          semanticLabel: '已收藏',
+                        ),
+                      ),
+                    if (widget.message.text.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8, right: 6),
+                        child: _TextCard(
+                          text: widget.message.text,
+                          showBorder: widget.message.attachments.isNotEmpty,
+                        ),
+                      ),
+                    ...widget.message.attachments.map(
+                      (attachment) => Padding(
+                        padding: const EdgeInsets.only(bottom: 8, right: 6),
+                        child: _AttachmentCard(
+                          attachment: attachment,
+                          thumbnailUrl: attachment.mime.startsWith('image/')
+                              ? widget.imageUrl(attachment)
+                              : null,
+                          thumbnailHeaders: widget.imageHeaders,
+                          progress: widget.downloadProgressFor(attachment.id),
+                          downloaded: widget.isDownloaded(attachment.id),
+                          onOpen: () => widget.onOpenAttachment(attachment),
+                          onPreview: () => widget.onPreviewImage(attachment),
+                        ),
+                      ),
+                    ),
+                    Row(
                       children: [
-                        if (widget.isFavorite)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: const Icon(
-                              Icons.star_rounded,
-                              size: 18,
-                              color: Color(0xFFF5B942),
-                              semanticLabel: '已收藏',
-                            ),
+                        Text(
+                          DateFormat('MM-dd HH:mm')
+                              .format(widget.message.createdAt),
+                          style: TextStyle(
+                            color: scheme.onSurfaceVariant,
+                            fontSize: 11,
                           ),
-                        if (widget.message.text.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 8, right: 6),
-                            child: _TextCard(
-                              text: widget.message.text,
-                              showBorder: widget.message.attachments.isNotEmpty,
-                            ),
-                          ),
-                        ...widget.message.attachments.map(
-                          (attachment) => Padding(
-                            padding: const EdgeInsets.only(bottom: 8, right: 6),
-                            child: _AttachmentCard(
-                              attachment: attachment,
-                              thumbnailUrl: attachment.mime.startsWith('image/')
-                                  ? widget.imageUrl(attachment)
-                                  : null,
-                              thumbnailHeaders: widget.imageHeaders,
-                              progress: widget.downloadProgressFor(
-                                attachment.id,
-                              ),
-                              downloaded: widget.isDownloaded(attachment.id),
-                              onOpen: () => widget.onOpenAttachment(attachment),
-                              onPreview: () =>
-                                  widget.onPreviewImage(attachment),
+                        ),
+                        const Spacer(),
+                        Builder(
+                          builder: (buttonContext) => IconButton(
+                            tooltip: '更多操作',
+                            onPressed: () {
+                              final box =
+                                  buttonContext.findRenderObject() as RenderBox;
+                              final topLeft = box.localToGlobal(Offset.zero);
+                              unawaited(
+                                _showContextMenu(
+                                  topLeft + box.size.center(Offset.zero),
+                                ),
+                              );
+                            },
+                            icon: const Icon(
+                              Icons.more_horiz_rounded,
+                              size: 20,
                             ),
                           ),
                         ),
-                        Row(
-                          children: [
-                            Text(
-                              DateFormat('MM-dd HH:mm')
-                                  .format(widget.message.createdAt),
-                              style: TextStyle(
-                                color: scheme.onSurfaceVariant,
-                                fontSize: 11,
-                              ),
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: IconButton(
+                            tooltip: '删除记录',
+                            onPressed: widget.onDelete,
+                            icon: const Icon(
+                              Icons.delete_outline_rounded,
+                              size: 20,
                             ),
-                            const Spacer(),
-                            Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: IconButton(
-                                tooltip: '删除记录',
-                                onPressed: widget.onDelete,
-                                icon: const Icon(
-                                  Icons.delete_outline_rounded,
-                                  size: 20,
-                                ),
-                              ),
-                            ),
-                          ],
+                          ),
                         ),
                       ],
                     ),
-                  ),
+                  ],
                 ),
               ),
             ),
