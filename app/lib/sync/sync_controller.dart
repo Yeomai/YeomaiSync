@@ -96,6 +96,7 @@ class SyncController extends Notifier<SyncState> {
       if (restored.authenticated) {
         await DesktopShell.authenticatedChanged(true);
         await _refreshLatest();
+        await _refreshFavorites();
         _connect();
         unawaited(_flushQueue());
       }
@@ -132,6 +133,7 @@ class SyncController extends Notifier<SyncState> {
         loading: false,
       );
       await _refreshLatest();
+      await _refreshFavorites();
       _connect();
       unawaited(_flushQueue());
     } catch (error) {
@@ -150,6 +152,7 @@ class SyncController extends Notifier<SyncState> {
       loggedIn: false,
       username: null,
       messages: const [],
+      favorites: const [],
       downloadedAttachments: const {},
       downloadProgress: const {},
       connection: ConnectionStatus.offline,
@@ -192,6 +195,7 @@ class SyncController extends Notifier<SyncState> {
     if (!state.loggedIn) return;
     await _refreshDownloadedAttachments();
     await _refreshLatest();
+    await _refreshFavorites();
     if (!_connection.isConnected) {
       _connect();
     } else {
@@ -204,9 +208,10 @@ class SyncController extends Notifier<SyncState> {
   Map<String, String> get mediaHeaders => _api.mediaHeaders;
 
   Future<void> _refreshDownloadedAttachments() async {
-    final attachments = state.messages
-        .expand((message) => message.attachments)
-        .toList(growable: false);
+    final attachments = [
+      ...state.messages,
+      ...state.favorites.map((favorite) => favorite.message),
+    ].expand((message) => message.attachments).toList(growable: false);
     try {
       final downloaded = await _attachments.downloadedIds(
         attachments,
@@ -217,6 +222,19 @@ class SyncController extends Notifier<SyncState> {
       }
     } catch (error) {
       debugPrint('Failed to refresh downloaded attachments: $error');
+    }
+  }
+
+  Future<void> _refreshFavorites() async {
+    if (!state.loggedIn) return;
+    try {
+      final snapshot = await _api.favorites();
+      if (_disposed) return;
+      state = state.copyWith(favorites: snapshot.items);
+      await _refreshDownloadedAttachments();
+    } catch (error) {
+      state = state.copyWith(error: _messageFor(error));
+      if (error is ApiException && error.isUnauthorized) _expireSession();
     }
   }
 
@@ -278,6 +296,7 @@ class SyncController extends Notifier<SyncState> {
       case 'ready':
         state = state.copyWith(clearError: true);
         unawaited(_refreshLatest());
+        unawaited(_refreshFavorites());
         unawaited(_flushQueue());
       case 'message.created':
         final message = Message.fromJson(
@@ -290,14 +309,17 @@ class SyncController extends Notifier<SyncState> {
           messages: state.messages
               .where((message) => message.id != id)
               .toList(growable: false),
+          favorites: state.favorites
+              .where((favorite) => favorite.message.id != id)
+              .toList(growable: false),
         );
       case 'session.revoked':
         _expireSession();
       case 'messages.cleared':
-        state = state.copyWith(
-          messages: const [],
-          downloadedAttachments: const {},
-        );
+        unawaited(_refreshLatest());
+        unawaited(_refreshFavorites());
+      case 'favorites.changed':
+        unawaited(_refreshFavorites());
     }
   }
 
@@ -485,6 +507,9 @@ class SyncController extends Notifier<SyncState> {
         messages: state.messages
             .where((message) => message.id != id)
             .toList(growable: false),
+        favorites: state.favorites
+            .where((favorite) => favorite.message.id != id)
+            .toList(growable: false),
       );
       unawaited(_refreshDownloadedAttachments());
     } catch (error) {
@@ -495,11 +520,8 @@ class SyncController extends Notifier<SyncState> {
   Future<String?> clearAllMessages() async {
     try {
       await _api.clearAllMessages();
-      state = state.copyWith(
-        messages: const [],
-        hasMore: false,
-        downloadedAttachments: const {},
-      );
+      await _refreshLatest();
+      await _refreshFavorites();
       return null;
     } catch (error) {
       return _messageFor(error);
@@ -507,6 +529,26 @@ class SyncController extends Notifier<SyncState> {
   }
 
   Future<List<LoginSession>> loginSessions() => _session.loginSessions();
+
+  Future<String?> favoriteMessage(String messageId) async {
+    try {
+      await _api.favoriteMessage(messageId);
+      await _refreshFavorites();
+      return null;
+    } catch (error) {
+      return _messageFor(error);
+    }
+  }
+
+  Future<String?> removeMessageFavorite(String messageId) async {
+    try {
+      await _api.removeMessageFavorite(messageId);
+      await _refreshFavorites();
+      return null;
+    } catch (error) {
+      return _messageFor(error);
+    }
+  }
 
   Future<String?> revokeLoginSession(String id) async {
     try {
@@ -595,6 +637,7 @@ class SyncController extends Notifier<SyncState> {
       loggedIn: false,
       username: null,
       messages: const [],
+      favorites: const [],
       downloadedAttachments: const {},
       downloadProgress: const {},
       connection: ConnectionStatus.offline,

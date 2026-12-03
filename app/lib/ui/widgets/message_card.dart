@@ -1,4 +1,9 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' show PathMetric;
+
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -18,6 +23,9 @@ class MessageCard extends StatefulWidget {
     required this.imageHeaders,
     required this.downloadProgressFor,
     required this.isDownloaded,
+    this.isFavorite = false,
+    this.onFavorite,
+    this.onUnfavorite,
   });
 
   final Message message;
@@ -28,109 +36,300 @@ class MessageCard extends StatefulWidget {
   final Map<String, String> imageHeaders;
   final double? Function(String) downloadProgressFor;
   final bool Function(String) isDownloaded;
+  final bool isFavorite;
+  final Future<void> Function()? onFavorite;
+  final VoidCallback? onUnfavorite;
 
   @override
   State<MessageCard> createState() => _MessageCardState();
 }
 
-class _MessageCardState extends State<MessageCard> {
+class _MessageCardState extends State<MessageCard>
+    with SingleTickerProviderStateMixin {
   bool _hovered = false;
+  bool _menuOpen = false;
+  late final AnimationController _glow;
+
+  @override
+  void initState() {
+    super.initState();
+    _glow = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2600),
+    );
+    _syncGlow();
+  }
+
+  @override
+  void didUpdateWidget(covariant MessageCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isFavorite != widget.isFavorite) _syncGlow();
+  }
+
+  void _syncGlow() {
+    if (widget.isFavorite) {
+      if (!_glow.isAnimating) _glow.repeat();
+    } else {
+      _glow.stop();
+      _glow.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _glow.dispose();
+    super.dispose();
+  }
+
+  Future<void> _showContextMenu(Offset position) async {
+    if (_menuOpen) return;
+    _menuOpen = true;
+    final action = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        position.dx,
+        position.dy,
+        position.dx,
+        position.dy,
+      ),
+      items: [
+        PopupMenuItem<String>(
+          value: widget.isFavorite ? 'remove' : 'favorite',
+          child: Row(
+            children: [
+              Icon(
+                widget.isFavorite
+                    ? Icons.star_rounded
+                    : Icons.star_border_rounded,
+                size: 18,
+              ),
+              const SizedBox(width: 10),
+              Text(widget.isFavorite ? '取消收藏' : '收藏'),
+            ],
+          ),
+        ),
+      ],
+    );
+    _menuOpen = false;
+    if (!mounted || action == null) return;
+    if (action == 'favorite') {
+      await widget.onFavorite?.call();
+    } else if (action == 'remove') {
+      widget.onUnfavorite?.call();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Align(
       alignment: Alignment.centerLeft,
-      child: MouseRegion(
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOut,
-          constraints: const BoxConstraints(maxWidth: 680),
-          margin: const EdgeInsets.only(bottom: 12),
-          padding: const EdgeInsets.fromLTRB(14, 11, 8, 10),
-          decoration: BoxDecoration(
-            color: _hovered
-                ? Color.alphaBlend(
-                    scheme.primary.withValues(alpha: 0.07),
-                    scheme.surface,
-                  )
-                : scheme.surface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: _hovered
-                  ? scheme.primary.withValues(alpha: 0.55)
-                  : scheme.outlineVariant,
-            ),
-            boxShadow: _hovered
-                ? [
-                    BoxShadow(
-                      color: scheme.primary.withValues(alpha: 0.11),
-                      blurRadius: 18,
-                      spreadRadius: 1,
-                    ),
-                  ]
-                : const [],
-          ),
-          child: SelectionArea(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (widget.message.text.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8, right: 6),
-                    child: _TextCard(
-                      text: widget.message.text,
-                      showBorder: widget.message.attachments.isNotEmpty,
-                    ),
-                  ),
-                ...widget.message.attachments.map(
-                  (attachment) => Padding(
-                    padding: const EdgeInsets.only(bottom: 8, right: 6),
-                    child: _AttachmentCard(
-                      attachment: attachment,
-                      thumbnailUrl: attachment.mime.startsWith('image/')
-                          ? widget.imageUrl(attachment)
-                          : null,
-                      thumbnailHeaders: widget.imageHeaders,
-                      progress: widget.downloadProgressFor(attachment.id),
-                      downloaded: widget.isDownloaded(attachment.id),
-                      onOpen: () => widget.onOpenAttachment(attachment),
-                      onPreview: () => widget.onPreviewImage(attachment),
-                    ),
-                  ),
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: MouseRegion(
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: AnimatedBuilder(
+            animation: _glow,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOut,
+              constraints: const BoxConstraints(maxWidth: 680),
+              padding: const EdgeInsets.fromLTRB(14, 11, 8, 10),
+              decoration: BoxDecoration(
+                color: _hovered
+                    ? Color.alphaBlend(
+                        scheme.primary.withValues(alpha: 0.07),
+                        scheme.surface,
+                      )
+                    : scheme.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: _hovered
+                      ? scheme.primary.withValues(alpha: 0.55)
+                      : scheme.outlineVariant,
                 ),
-                Row(
-                  children: [
-                    Text(
-                      DateFormat('MM-dd HH:mm')
-                          .format(widget.message.createdAt),
-                      style: TextStyle(
-                        color: scheme.onSurfaceVariant,
-                        fontSize: 11,
-                      ),
-                    ),
-                    const Spacer(),
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: IconButton(
-                        tooltip: '删除记录',
-                        onPressed: widget.onDelete,
-                        icon: const Icon(
-                          Icons.delete_outline_rounded,
-                          size: 20,
+                boxShadow: _hovered
+                    ? [
+                        BoxShadow(
+                          color: scheme.primary.withValues(alpha: 0.11),
+                          blurRadius: 18,
+                          spreadRadius: 1,
                         ),
-                      ),
+                      ]
+                    : const [],
+              ),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onSecondaryTapUp: (details) =>
+                    unawaited(_showContextMenu(details.globalPosition)),
+                child: Listener(
+                  behavior: HitTestBehavior.opaque,
+                  onPointerDown: (event) {
+                    if (event.buttons & kSecondaryMouseButton != 0) {
+                      unawaited(_showContextMenu(event.position));
+                    }
+                  },
+                  child: SelectionArea(
+                    contextMenuBuilder: (context, _) => const SizedBox.shrink(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (widget.isFavorite)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: const Icon(
+                              Icons.star_rounded,
+                              size: 18,
+                              color: Color(0xFFF5B942),
+                              semanticLabel: '已收藏',
+                            ),
+                          ),
+                        if (widget.message.text.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8, right: 6),
+                            child: _TextCard(
+                              text: widget.message.text,
+                              showBorder: widget.message.attachments.isNotEmpty,
+                            ),
+                          ),
+                        ...widget.message.attachments.map(
+                          (attachment) => Padding(
+                            padding: const EdgeInsets.only(bottom: 8, right: 6),
+                            child: _AttachmentCard(
+                              attachment: attachment,
+                              thumbnailUrl: attachment.mime.startsWith('image/')
+                                  ? widget.imageUrl(attachment)
+                                  : null,
+                              thumbnailHeaders: widget.imageHeaders,
+                              progress: widget.downloadProgressFor(
+                                attachment.id,
+                              ),
+                              downloaded: widget.isDownloaded(attachment.id),
+                              onOpen: () => widget.onOpenAttachment(attachment),
+                              onPreview: () =>
+                                  widget.onPreviewImage(attachment),
+                            ),
+                          ),
+                        ),
+                        Row(
+                          children: [
+                            Text(
+                              DateFormat('MM-dd HH:mm')
+                                  .format(widget.message.createdAt),
+                              style: TextStyle(
+                                color: scheme.onSurfaceVariant,
+                                fontSize: 11,
+                              ),
+                            ),
+                            const Spacer(),
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: IconButton(
+                                tooltip: '删除记录',
+                                onPressed: widget.onDelete,
+                                icon: const Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 20,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
-              ],
+              ),
             ),
+            builder: (context, child) {
+              if (!widget.isFavorite) return child!;
+              return CustomPaint(
+                key: const ValueKey('favorite-card-glow'),
+                foregroundPainter: _FavoriteGlowPainter(
+                  progress: _glow.value,
+                  color: scheme.primary,
+                ),
+                child: child,
+              );
+            },
           ),
         ),
       ),
     );
+  }
+}
+
+class _FavoriteGlowPainter extends CustomPainter {
+  const _FavoriteGlowPainter({required this.progress, required this.color});
+
+  final double progress;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final glowBorder = Path()
+      ..addRRect(
+        RRect.fromRectAndRadius(rect.deflate(2), const Radius.circular(16)),
+      );
+    final border = Path()
+      ..addRRect(
+        RRect.fromRectAndRadius(rect.deflate(1), const Radius.circular(17)),
+      );
+    final glowMetric = glowBorder.computeMetrics().first;
+    final metric = border.computeMetrics().first;
+    final tailLength = math.min(220.0, metric.length * 0.24);
+    const pieces = 12;
+    final head = metric.length * progress;
+    final bright = Color.alphaBlend(
+      Colors.white.withValues(alpha: 0.82),
+      color,
+    );
+
+    for (var index = 0; index < pieces; index++) {
+      final strength = (index + 1) / pieces;
+      final start = (head - tailLength + tailLength * strength) % metric.length;
+      final length = tailLength / pieces;
+      final segment = _extractSegment(metric, start, length);
+      final glowStart = glowMetric.length * (start / metric.length);
+      final glowLength = glowMetric.length * (length / metric.length);
+      final glowSegment = _extractSegment(glowMetric, glowStart, glowLength);
+      canvas.drawPath(
+        glowSegment,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 4
+          ..strokeCap = StrokeCap.round
+          ..color = color.withValues(alpha: 0.2 * strength),
+      );
+      canvas.drawPath(
+        segment,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2
+          ..strokeCap = StrokeCap.round
+          ..color = Color.lerp(
+            color,
+            bright,
+            strength,
+          )!.withValues(alpha: 0.92 * strength),
+      );
+    }
+  }
+
+  Path _extractSegment(PathMetric metric, double start, double length) {
+    final remaining = metric.length - start;
+    if (length <= remaining) {
+      return metric.extractPath(start, start + length);
+    }
+    return metric.extractPath(start, metric.length)
+      ..addPath(metric.extractPath(0, length - remaining), Offset.zero);
+  }
+
+  @override
+  bool shouldRepaint(covariant _FavoriteGlowPainter oldDelegate) {
+    return progress != oldDelegate.progress || color != oldDelegate.color;
   }
 }
 

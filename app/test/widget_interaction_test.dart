@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, kSecondaryMouseButton;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:yeomai_sync/model/message.dart';
@@ -71,6 +73,8 @@ void main() {
             imageHeaders: const {},
             downloadProgressFor: (_) => null,
             isDownloaded: (_) => false,
+            isFavorite: true,
+            onFavorite: () async {},
           ),
         ),
       ),
@@ -78,5 +82,19 @@ void main() {
 
     expect(find.byType(SelectionArea), findsOneWidget);
     expect(find.text('可直接选中的文字'), findsOneWidget);
+    expect(find.byIcon(Icons.star_rounded), findsOneWidget);
+    expect(find.byKey(const ValueKey('favorite-card-glow')), findsOneWidget);
+
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.text('可直接选中的文字')),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await gesture.up();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    expect(find.text('取消收藏'), findsOneWidget);
+    expect(find.text('复制'), findsNothing);
+    expect(find.text('全选'), findsNothing);
   });
 }

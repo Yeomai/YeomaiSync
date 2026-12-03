@@ -1,7 +1,9 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_localizations/flutter_localizations.dart'
     show GlobalWidgetsLocalizations;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart' show BrowserContextMenu;
 import 'package:material_ui/material_ui.dart';
 
 import 'platform/desktop_shell.dart';
@@ -13,6 +15,7 @@ import 'ui/theme_controller.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (kIsWeb) await BrowserContextMenu.disableContextMenu();
   PaintingBinding.instance.imageCache
     ..clear()
     ..clearLiveImages();

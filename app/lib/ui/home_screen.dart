@@ -261,6 +261,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
+  Future<void> _favoriteMessage(Message message) async {
+    final error = await ref
+        .read(syncControllerProvider.notifier)
+        .favoriteMessage(message.id);
+    if (mounted && error != null) _showError(error);
+  }
+
+  Future<void> _unfavoriteMessage(Message message) async {
+    final error = await ref
+        .read(syncControllerProvider.notifier)
+        .removeMessageFavorite(message.id);
+    if (mounted && error != null) _showError(error);
+  }
+
   Future<void> _openAbout() async {
     try {
       await openReleasePage();
@@ -275,7 +289,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       builder: (context) => AlertDialog(
         title: const Text('清理所有消息？'),
         content: const Text(
-          '服务器上的全部消息、附件和临时上传文件都会被永久删除，其他在线设备会立即清空。账号、密码和登录状态不会删除。',
+          '服务器上未收藏的消息、附件和临时上传文件会被永久删除；已收藏消息及其附件会保留。账号、密码和登录状态不会删除。',
         ),
         actions: [
           TextButton(
@@ -297,7 +311,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         .read(syncControllerProvider.notifier)
         .clearAllMessages();
     if (!mounted) return;
-    _showError(error ?? '服务器上的消息和文件已清理');
+    _showError(error ?? '未收藏的消息和文件已清理');
   }
 
   void _showError(String message) {
@@ -359,6 +373,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           imageHeaders: ref.read(syncControllerProvider.notifier).mediaHeaders,
           downloadProgressFor: (id) => state.downloadProgress[id],
           isDownloaded: (id) => state.downloadedAttachments.contains(id),
+          isFavorite: state.isMessageFavorite(message.id),
+          onFavorite: () => _favoriteMessage(message),
+          onUnfavorite: () => unawaited(_unfavoriteMessage(message)),
         ),
       ),
     ];

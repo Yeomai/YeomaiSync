@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:yeomai_sync/model/favorites.dart';
 import 'package:yeomai_sync/model/message.dart';
 import 'package:yeomai_sync/model/pending_message.dart';
+import 'package:yeomai_sync/sync/sync_state.dart';
 
 void main() {
   test('parses a message with multiple attachments', () {
@@ -46,6 +48,43 @@ void main() {
 
     expect(page.items.single.text, '季度总结');
     expect(page.hasMore, isTrue);
+  });
+
+  test('parses favorite folders and nested paths', () {
+    final snapshot = FavoritesSnapshot.fromJson({
+      'folders': [
+        {
+          'id': '0198d94c-2000-7000-8000-000000000010',
+          'name': '工作',
+          'parentId': null,
+          'createdAt': '2026-12-03T02:00:00.000Z',
+        },
+        {
+          'id': '0198d94c-2000-7000-8000-000000000011',
+          'name': '灵感',
+          'parentId': '0198d94c-2000-7000-8000-000000000010',
+          'createdAt': '2026-12-03T02:01:00.000Z',
+        },
+      ],
+      'items': [
+        {
+          'folderId': '0198d94c-2000-7000-8000-000000000011',
+          'createdAt': '2026-12-03T02:02:00.000Z',
+          'message': {
+            'id': '0198d94c-2000-7000-8000-000000000001',
+            'seq': 12,
+            'text': '收藏内容',
+            'createdAt': '2026-12-03T02:00:00.000Z',
+            'attachments': <Object>[],
+          },
+        },
+      ],
+    });
+
+    expect(snapshot.folders, hasLength(2));
+    expect(snapshot.items.single.folderId, snapshot.folders.last.id);
+    final state = SyncState(favorites: snapshot.items);
+    expect(state.isMessageFavorite(snapshot.items.single.message.id), isTrue);
   });
 
   test('sums total queued attachment size', () {

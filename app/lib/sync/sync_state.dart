@@ -1,3 +1,4 @@
+import '../model/favorites.dart';
 import '../model/message.dart';
 import '../model/pending_message.dart';
 import 'realtime_connection.dart';
@@ -9,6 +10,7 @@ class SyncState {
     this.username,
     this.serverUrl = '',
     this.messages = const [],
+    this.favorites = const [],
     this.pending = const [],
     this.pendingStatus = const {},
     this.pendingErrors = const {},
@@ -26,6 +28,7 @@ class SyncState {
   final String? username;
   final String serverUrl;
   final List<Message> messages;
+  final List<FavoriteEntry> favorites;
   final List<PendingMessage> pending;
   final Map<String, PendingStatus> pendingStatus;
   final Map<String, String> pendingErrors;
@@ -39,12 +42,16 @@ class SyncState {
 
   bool get online => connection == ConnectionStatus.online;
 
+  bool isMessageFavorite(String messageId) =>
+      favorites.any((favorite) => favorite.message.id == messageId);
+
   SyncState copyWith({
     bool? bootstrapped,
     bool? loggedIn,
     String? username,
     String? serverUrl,
     List<Message>? messages,
+    List<FavoriteEntry>? favorites,
     List<PendingMessage>? pending,
     Map<String, PendingStatus>? pendingStatus,
     Map<String, String>? pendingErrors,
@@ -63,6 +70,7 @@ class SyncState {
       username: username ?? this.username,
       serverUrl: serverUrl ?? this.serverUrl,
       messages: messages ?? this.messages,
+      favorites: favorites ?? this.favorites,
       pending: pending ?? this.pending,
       pendingStatus: pendingStatus ?? this.pendingStatus,
       pendingErrors: pendingErrors ?? this.pendingErrors,

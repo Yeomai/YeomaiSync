@@ -50,6 +50,13 @@ type MessageRow = {
   created_at: string;
 };
 
+type FavoriteFolderRow = {
+  id: string;
+  name: string;
+  parent_id: string | null;
+  created_at: string;
+};
+
 type BuildOptions = {
   config?: Partial<Config>;
   logger?: boolean;
@@ -57,6 +64,7 @@ type BuildOptions = {
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const DEFAULT_FAVORITE_FOLDER_ID = "00000000-0000-4000-8000-000000000001";
 const UPLOAD_COLUMNS =
   "id, original_name AS originalName, mime, size, stored_name AS storedName, sha256, status, created_at AS createdAt";
 
@@ -188,6 +196,100 @@ function searchMessages(
   const hasMore = rows.length > limit;
   rows = rows.slice(0, limit).reverse();
   return { items: rows.map((row) => messageFromRow(db, row)), hasMore };
+}
+
+function listFavoriteFolders(db: DatabaseSync): FavoriteFolderRow[] {
+  return db
+    .prepare(
+      `SELECT id, name, parent_id, created_at
+       FROM favorite_folders
+       ORDER BY created_at ASC, name COLLATE NOCASE ASC`,
+    )
+    .all() as FavoriteFolderRow[];
+}
+
+function listFavorites(db: DatabaseSync) {
+  const rows = db
+    .prepare(
+      `SELECT m.id, m.seq, m.text, m.created_at,
+              f.folder_id, f.created_at AS favorite_created_at
+       FROM message_favorites f
+       JOIN messages m ON m.seq = f.message_seq
+       ORDER BY m.seq DESC`,
+    )
+    .all() as (MessageRow & {
+    folder_id: string;
+    favorite_created_at: string;
+  })[];
+  return {
+    folders: listFavoriteFolders(db).map(favoriteFolderFromRow),
+    items: rows.map((row) => ({
+      folderId: row.folder_id,
+      createdAt: row.favorite_created_at,
+      message: messageFromRow(db, row),
+    })),
+  };
+}
+
+function favoriteFolderFromRow(row: FavoriteFolderRow) {
+  return {
+    id: row.id,
+    name: row.name,
+    parentId: row.parent_id,
+    createdAt: row.created_at,
+  };
+}
+
+function favoriteFolderName(value: unknown): string {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (!name || name.length > 100 || /[\\/\u0000-\u001f\u007f]/.test(name)) {
+    throw new ApiError(400, "invalid_folder_name", "收藏夹名称必须为 1-100 个字符，且不能包含斜杠");
+  }
+  return name;
+}
+
+function getFavoriteFolder(db: DatabaseSync, id: string): FavoriteFolderRow {
+  const folder = db
+    .prepare(
+      `SELECT id, name, parent_id, created_at
+       FROM favorite_folders
+       WHERE id = ?`,
+    )
+    .get(id) as FavoriteFolderRow | undefined;
+  if (!folder) throw new ApiError(404, "favorite_folder_not_found", "收藏夹不存在");
+  return folder;
+}
+
+function defaultFavoriteFolderId(db: DatabaseSync): string {
+  const existing = db
+    .prepare("SELECT id FROM favorite_folders WHERE id = ?")
+    .get(DEFAULT_FAVORITE_FOLDER_ID) as { id: string } | undefined;
+  if (existing) return existing.id;
+  db.prepare(
+    `INSERT INTO favorite_folders (id, name, parent_id, created_at)
+     VALUES (?, '收藏', NULL, ?)`,
+  ).run(DEFAULT_FAVORITE_FOLDER_ID, new Date().toISOString());
+  return DEFAULT_FAVORITE_FOLDER_ID;
+}
+
+function assertUniqueFolderName(
+  db: DatabaseSync,
+  name: string,
+  parentId: string | null,
+  exceptId?: string,
+) {
+  const duplicate = db
+    .prepare(
+      `SELECT id
+       FROM favorite_folders
+       WHERE COALESCE(parent_id, '') = COALESCE(?, '')
+         AND name = ? COLLATE NOCASE
+         AND id != ?`,
+    )
+    .get(parentId, name, exceptId ?? "") as { id: string } | undefined;
+  if (duplicate) {
+    throw new ApiError(409, "favorite_folder_exists", "同级目录中已存在同名收藏夹");
+  }
 }
 
 function authenticate(db: DatabaseSync, request: FastifyRequest) {
@@ -850,10 +952,31 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
 
   app.delete("/api/v1/messages", async (request, reply) => {
     authenticate(db, request);
+    let filesToRemove: { stored_name: string }[] = [];
     db.exec("BEGIN IMMEDIATE");
     try {
-      db.prepare("DELETE FROM messages").run();
-      db.prepare("DELETE FROM uploads").run();
+      filesToRemove = db
+        .prepare(
+          `SELECT u.stored_name
+           FROM uploads u
+           WHERE u.status = 'pending'
+              OR NOT EXISTS (
+                SELECT 1
+                FROM message_attachments ma
+                JOIN message_favorites f ON f.message_seq = ma.message_seq
+                WHERE ma.attachment_id = u.id
+              )`,
+        )
+        .all() as { stored_name: string }[];
+      db.prepare(
+        `DELETE FROM messages
+         WHERE seq NOT IN (SELECT message_seq FROM message_favorites)`,
+      ).run();
+      db.prepare(
+        `DELETE FROM uploads
+         WHERE status = 'pending'
+            OR id NOT IN (SELECT attachment_id FROM message_attachments)`,
+      ).run();
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
@@ -861,8 +984,8 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
     }
 
     const mediaDir = path.join(config.dataDir, "media");
-    for (const entry of await fs.promises.readdir(mediaDir, { withFileTypes: true })) {
-      if (entry.isFile()) await removeFile(path.join(mediaDir, entry.name), app.log);
+    for (const file of filesToRemove) {
+      await removeFile(path.join(mediaDir, file.stored_name), app.log);
     }
     const tempDir = path.join(config.dataDir, "tmp");
     for (const entry of await fs.promises.readdir(tempDir, { withFileTypes: true })) {
@@ -871,6 +994,114 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
     hub.broadcast({ type: "messages.cleared" });
     return reply.code(204).send();
   });
+
+  app.get("/api/v1/favorites", async (request) => {
+    authenticate(db, request);
+    return listFavorites(db);
+  });
+
+  app.post<{
+    Body: { name?: unknown; parentId?: unknown };
+  }>("/api/v1/favorite-folders", async (request, reply) => {
+    authenticate(db, request);
+    const name = favoriteFolderName(request.body?.name);
+    let parentId: string | null = null;
+    if (request.body?.parentId != null && request.body.parentId !== "") {
+      parentId = assertUuid(request.body.parentId, "parentId");
+      getFavoriteFolder(db, parentId);
+    }
+    assertUniqueFolderName(db, name, parentId);
+    const folder: FavoriteFolderRow = {
+      id: randomUUID(),
+      name,
+      parent_id: parentId,
+      created_at: new Date().toISOString(),
+    };
+    db.prepare(
+      `INSERT INTO favorite_folders (id, name, parent_id, created_at)
+       VALUES (?, ?, ?, ?)`,
+    ).run(folder.id, folder.name, folder.parent_id, folder.created_at);
+    hub.broadcast({ type: "favorites.changed" });
+    return reply.code(201).send(favoriteFolderFromRow(folder));
+  });
+
+  app.put<{
+    Params: { folderId: string };
+    Body: { name?: unknown };
+  }>("/api/v1/favorite-folders/:folderId", async (request) => {
+    authenticate(db, request);
+    const folderId = assertUuid(request.params.folderId, "folderId");
+    const folder = getFavoriteFolder(db, folderId);
+    const name = favoriteFolderName(request.body?.name);
+    assertUniqueFolderName(db, name, folder.parent_id, folder.id);
+    db.prepare("UPDATE favorite_folders SET name = ? WHERE id = ?").run(
+      name,
+      folder.id,
+    );
+    hub.broadcast({ type: "favorites.changed" });
+    return { ...favoriteFolderFromRow(folder), name };
+  });
+
+  app.delete<{ Params: { folderId: string } }>(
+    "/api/v1/favorite-folders/:folderId",
+    async (request, reply) => {
+      authenticate(db, request);
+      const folderId = assertUuid(request.params.folderId, "folderId");
+      getFavoriteFolder(db, folderId);
+      db.prepare("DELETE FROM favorite_folders WHERE id = ?").run(folderId);
+      hub.broadcast({ type: "favorites.changed" });
+      return reply.code(204).send();
+    },
+  );
+
+  app.put<{
+    Params: { id: string };
+    Body: { folderId?: unknown };
+  }>("/api/v1/messages/:id/favorite", async (request) => {
+    authenticate(db, request);
+    const messageId = assertUuid(request.params.id, "id");
+    const message = db
+      .prepare("SELECT seq FROM messages WHERE id = ?")
+      .get(messageId) as { seq: number } | undefined;
+    if (!message) throw new ApiError(404, "message_not_found", "消息不存在");
+    const existingFavorite = db
+      .prepare("SELECT folder_id FROM message_favorites WHERE message_seq = ?")
+      .get(Number(message.seq)) as { folder_id: string } | undefined;
+    const requestedFolderId = request.body?.folderId;
+    let folderId: string;
+    if (requestedFolderId == null || requestedFolderId === "") {
+      folderId = existingFavorite?.folder_id ?? defaultFavoriteFolderId(db);
+    } else {
+      folderId = assertUuid(requestedFolderId, "folderId");
+      getFavoriteFolder(db, folderId);
+    }
+    db.prepare(
+      `INSERT INTO message_favorites (message_seq, folder_id, created_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(message_seq) DO UPDATE SET
+         folder_id = excluded.folder_id,
+         created_at = excluded.created_at`,
+    ).run(Number(message.seq), folderId, new Date().toISOString());
+    hub.broadcast({ type: "favorites.changed" });
+    return { messageId, folderId };
+  });
+
+  app.delete<{ Params: { id: string } }>(
+    "/api/v1/messages/:id/favorite",
+    async (request, reply) => {
+      authenticate(db, request);
+      const messageId = assertUuid(request.params.id, "id");
+      const message = db
+        .prepare("SELECT seq FROM messages WHERE id = ?")
+        .get(messageId) as { seq: number } | undefined;
+      if (!message) throw new ApiError(404, "message_not_found", "消息不存在");
+      db.prepare("DELETE FROM message_favorites WHERE message_seq = ?").run(
+        Number(message.seq),
+      );
+      hub.broadcast({ type: "favorites.changed" });
+      return reply.code(204).send();
+    },
+  );
 
   app.delete<{ Params: { id: string } }>(
     "/api/v1/messages/:id",

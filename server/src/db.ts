@@ -7,7 +7,7 @@ export function openDatabase(dataDir: string): DatabaseSync {
   fs.mkdirSync(path.join(dataDir, "tmp"), { recursive: true });
   const db = new DatabaseSync(path.join(dataDir, "app.db"));
   const version = db.prepare("PRAGMA user_version").get() as { user_version: number };
-  if (Number(version.user_version) > 2) {
+  if (Number(version.user_version) > 3) {
     throw new Error("Database schema is newer than this server");
   }
   db.exec(`
@@ -62,6 +62,23 @@ export function openDatabase(dataDir: string): DatabaseSync {
       PRIMARY KEY (message_seq, position)
     );
 
+    CREATE TABLE IF NOT EXISTS favorite_folders (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      parent_id TEXT REFERENCES favorite_folders(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS favorite_folders_parent_name_idx
+      ON favorite_folders(COALESCE(parent_id, ''), name COLLATE NOCASE);
+
+    CREATE TABLE IF NOT EXISTS message_favorites (
+      message_seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE,
+      folder_id TEXT NOT NULL REFERENCES favorite_folders(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS message_favorites_folder_idx
+      ON message_favorites(folder_id);
+
   `);
   const sessionColumns = new Set(
     (db.prepare("PRAGMA table_info(sessions)").all() as { name: string }[]).map(
@@ -79,7 +96,7 @@ export function openDatabase(dataDir: string): DatabaseSync {
     }
   }
   db.exec("CREATE INDEX IF NOT EXISTS sessions_activity_idx ON sessions(last_seen_at)");
-  db.exec("PRAGMA user_version = 2");
+  db.exec("PRAGMA user_version = 3");
   return db;
 }
 

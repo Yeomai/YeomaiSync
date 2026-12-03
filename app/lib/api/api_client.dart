@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
+import '../model/favorites.dart';
 import '../model/message.dart';
 import '../model/login_session.dart';
 import '../model/pending_message.dart';
@@ -248,6 +249,41 @@ class ApiClient {
         options: Options(headers: _authHeaders()),
       );
       return MessagePage.fromJson(response.data!);
+    } on DioException catch (error) {
+      _setException(error);
+    }
+  }
+
+  Future<FavoritesSnapshot> favorites() async {
+    try {
+      final response = await _dio.get<Map<String, dynamic>>(
+        '/api/v1/favorites',
+        options: Options(headers: _authHeaders()),
+      );
+      return FavoritesSnapshot.fromJson(response.data!);
+    } on DioException catch (error) {
+      _setException(error);
+    }
+  }
+
+  Future<void> favoriteMessage(String messageId) async {
+    try {
+      await _dio.put<void>(
+        '/api/v1/messages/$messageId/favorite',
+        data: const <String, dynamic>{},
+        options: Options(headers: _authHeaders()),
+      );
+    } on DioException catch (error) {
+      _setException(error);
+    }
+  }
+
+  Future<void> removeMessageFavorite(String messageId) async {
+    try {
+      await _dio.delete<void>(
+        '/api/v1/messages/$messageId/favorite',
+        options: Options(headers: _authHeaders()),
+      );
     } on DioException catch (error) {
       _setException(error);
     }

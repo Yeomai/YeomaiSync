@@ -14,6 +14,7 @@ YeomaiSync 是一个单账号、单共享空间的跨设备同步工具。任意
 - 输入框支持直接粘贴剪贴板中的文件和图片；纯文字仍按普通文本粘贴。
 - 离线可编辑和提交，客户端持久化待发送队列，联网后自动重试。
 - 可按消息文字或附件文件名搜索全部历史，结果继续分页加载。
+- 支持嵌套收藏文件夹和消息收藏；清理消息时保留已收藏记录。
 - 桌面端常驻 Windows 托盘或 macOS 菜单栏，关闭窗口只隐藏。
 - WebSocket 断线重连；移动端后台不保证实时接收，重新打开时补齐。
 
@@ -76,9 +77,12 @@ sessions              SHA-256 会话令牌哈希和过期时间
 uploads               原文件元数据、真实 MIME、状态与哈希
 messages              消息文字、UUID 和服务端序号
 message_attachments   消息附件关系及显示顺序
+favorite_folders      支持父子嵌套的收藏文件夹
+message_favorites     消息与收藏文件夹的关系
 ```
 
 删除消息会删除关系记录、上传记录和磁盘原文件，并通过 WebSocket 通知在线客户端。
+清理所有消息时，带收藏关系的消息及其附件会保留。
 
 ### 4.2 接口
 
@@ -94,6 +98,12 @@ message_attachments   消息附件关系及显示顺序
 | GET | `/api/v1/messages?before=<seq>` | 获取更早记录 |
 | GET | `/api/v1/messages?after=<seq>` | 补齐断线期间的新记录 |
 | GET | `/api/v1/messages?q=<text>` | 搜索消息文字和附件文件名 |
+| GET | `/api/v1/favorites` | 获取收藏文件夹和收藏消息 |
+| POST | `/api/v1/favorite-folders` | 新建收藏文件夹或子文件夹 |
+| PUT | `/api/v1/favorite-folders/:folderId` | 重命名收藏文件夹 |
+| DELETE | `/api/v1/favorite-folders/:folderId` | 删除收藏文件夹及子目录 |
+| PUT | `/api/v1/messages/:id/favorite` | 收藏消息或移动到其他文件夹 |
+| DELETE | `/api/v1/messages/:id/favorite` | 取消消息收藏 |
 | DELETE | `/api/v1/messages/:id` | 全局删除记录 |
 | GET | `/api/v1/files/:attachmentId` | 鉴权下载原文件，支持 Range |
 | GET | `/api/v1/health` | 健康检查 |
@@ -126,6 +136,8 @@ message_attachments   消息附件关系及显示顺序
 - 顶部搜索按钮可查找全部历史；支持消息文字和附件文件名，结果可继续分页。
 - 消息卡片中的文字支持鼠标选择复制，同时保留一键复制按钮。
 - 三点菜单中的“关于”会打开项目 GitHub Releases 页面。
+- 右键消息卡片按根文件夹、子文件夹逐级展开收藏目录；已收藏卡片显示星标和流光。
+- 删除消息会同步删除收藏关系；“清理所有消息”会保留收藏消息及附件。
 - 输入区固定在底部，可输入文字并选择最多 4 个图片或视频。
 - 图片可解码时显示缩略预览；HEIC 等无法解码的格式降级为文件卡。
 - 视频始终为文件卡，不自动下载、不嵌入播放器。

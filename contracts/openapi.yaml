@@ -274,8 +274,8 @@ paths:
         default:
           $ref: "#/components/responses/Error"
     delete:
-      summary: Permanently clear all messages and stored files
-      description: Deletes messages, attachment records, pending uploads, media files and temporary uploads. The account and login sessions are retained.
+      summary: Clear all non-favorited messages
+      description: Deletes non-favorited messages, their attachments and pending uploads. Favorited messages, their media and all favorite folders are retained.
       security:
         - bearerAuth: []
         - cookieAuth: []
@@ -300,6 +300,146 @@ paths:
       responses:
         "204":
           description: Deleted
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/messages/{id}/favorite:
+    put:
+      summary: Favorite or move a message into a folder
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                folderId:
+                  type: string
+                  format: uuid
+                  description: Optional internal folder identifier. Clients may omit it to toggle the default favorite.
+      responses:
+        "200":
+          description: Message favorited or moved
+        "404":
+          $ref: "#/components/responses/Error"
+    delete:
+      summary: Remove a message favorite
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Favorite removed
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/favorites:
+    get:
+      summary: List favorite folders and messages
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Favorite folders and messages
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Favorites"
+  /api/v1/favorite-folders:
+    post:
+      summary: Create a favorite folder
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                parentId:
+                  type: [string, "null"]
+                  format: uuid
+      responses:
+        "201":
+          description: Folder created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FavoriteFolder"
+        "409":
+          $ref: "#/components/responses/Error"
+  /api/v1/favorite-folders/{folderId}:
+    put:
+      summary: Rename a favorite folder
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: folderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+      responses:
+        "200":
+          description: Folder renamed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FavoriteFolder"
+        "409":
+          $ref: "#/components/responses/Error"
+    delete:
+      summary: Delete a favorite folder and its nested folders
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: folderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Folder deleted
         "404":
           $ref: "#/components/responses/Error"
   /api/v1/files/{attachmentId}:
@@ -425,6 +565,46 @@ components:
             $ref: "#/components/schemas/Message"
         hasMore:
           type: boolean
+    FavoriteFolder:
+      type: object
+      required: [id, name, parentId, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 100
+        parentId:
+          type: [string, "null"]
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+    FavoriteEntry:
+      type: object
+      required: [folderId, createdAt, message]
+      properties:
+        folderId:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        message:
+          $ref: "#/components/schemas/Message"
+    Favorites:
+      type: object
+      required: [folders, items]
+      properties:
+        folders:
+          type: array
+          items:
+            $ref: "#/components/schemas/FavoriteFolder"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/FavoriteEntry"
     CreateMessage:
       type: object
       required: [id, text, attachmentIds]

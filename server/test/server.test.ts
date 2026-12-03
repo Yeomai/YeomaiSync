@@ -607,6 +607,258 @@ test("lists device sessions and revokes only the selected device", async () => {
   socket.close();
 });
 
+test("manages nested favorites and preserves them when clearing messages", async () => {
+  const db = openDatabase(dataDir);
+  await setAccount(db, "owner", "test-password");
+  const favoriteToken = createSession(db, 30);
+  db.close();
+  const headers = {
+    Authorization: `Bearer ${favoriteToken}`,
+    "Content-Type": "application/json",
+  };
+
+  const rootResponse = await fetch(`${baseUrl}/api/v1/favorite-folders`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ name: "项目" }),
+  });
+  assert.equal(rootResponse.status, 201);
+  const root = (await rootResponse.json()) as {
+    id: string;
+    name: string;
+    parentId: string | null;
+  };
+  assert.equal(root.parentId, null);
+
+  const childResponse = await fetch(`${baseUrl}/api/v1/favorite-folders`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ name: "灵感", parentId: root.id }),
+  });
+  assert.equal(childResponse.status, 201);
+  const child = (await childResponse.json()) as {
+    id: string;
+    parentId: string | null;
+  };
+  assert.equal(child.parentId, root.id);
+
+  const duplicate = await fetch(`${baseUrl}/api/v1/favorite-folders`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ name: "灵感", parentId: root.id }),
+  });
+  assert.equal(duplicate.status, 409);
+
+  const renamed = await fetch(
+    `${baseUrl}/api/v1/favorite-folders/${child.id}`,
+    {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ name: "灵感归档" }),
+    },
+  );
+  assert.equal(renamed.status, 200);
+  assert.equal(((await renamed.json()) as { name: string }).name, "灵感归档");
+
+  const uploadId = randomUUID();
+  assert.equal(
+    (await uploadWithToken(uploadId, favoriteToken, PNG, "keep.png")).status,
+    201,
+  );
+  const favoriteMessageId = randomUUID();
+  const favoriteMessage = await fetch(`${baseUrl}/api/v1/messages`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      id: favoriteMessageId,
+      text: "保留的收藏",
+      attachmentIds: [uploadId],
+    }),
+  });
+  assert.equal(favoriteMessage.status, 201);
+
+  const ordinaryMessageId = randomUUID();
+  assert.equal(
+    (
+      await fetch(`${baseUrl}/api/v1/messages`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          id: ordinaryMessageId,
+          text: "普通消息",
+          attachmentIds: [],
+        }),
+      })
+    ).status,
+    201,
+  );
+
+  const favorite = await fetch(
+    `${baseUrl}/api/v1/messages/${favoriteMessageId}/favorite`,
+    {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ folderId: root.id }),
+    },
+  );
+  assert.equal(favorite.status, 200);
+  assert.equal(
+    (
+      await fetch(`${baseUrl}/api/v1/messages/${ordinaryMessageId}/favorite`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ folderId: child.id }),
+      })
+    ).status,
+    200,
+  );
+
+  const snapshotResponse = await fetch(`${baseUrl}/api/v1/favorites`, {
+    headers,
+  });
+  assert.equal(snapshotResponse.status, 200);
+  const snapshot = (await snapshotResponse.json()) as {
+    folders: { id: string; name: string; parentId: string | null }[];
+    items: { folderId: string; message: { id: string } }[];
+  };
+  assert.equal(snapshot.folders.length, 2);
+  assert.equal(snapshot.items.length, 2);
+  assert.equal(
+    snapshot.items.find((item) => item.message.id === favoriteMessageId)
+      ?.folderId,
+    root.id,
+  );
+
+  const moved = await fetch(
+    `${baseUrl}/api/v1/messages/${favoriteMessageId}/favorite`,
+    {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ folderId: child.id }),
+    },
+  );
+  assert.equal(moved.status, 200);
+  const movedBack = await fetch(
+    `${baseUrl}/api/v1/messages/${favoriteMessageId}/favorite`,
+    {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ folderId: root.id }),
+    },
+  );
+  assert.equal(movedBack.status, 200);
+
+  const deletedChild = await fetch(
+    `${baseUrl}/api/v1/favorite-folders/${child.id}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${favoriteToken}` },
+    },
+  );
+  assert.equal(deletedChild.status, 204);
+  const afterChildDelete = await fetch(`${baseUrl}/api/v1/favorites`, {
+    headers,
+  });
+  const afterChildSnapshot = (await afterChildDelete.json()) as {
+    folders: { id: string }[];
+    items: { folderId: string; message: { id: string } }[];
+  };
+  assert.deepEqual(
+    afterChildSnapshot.folders.map((folder) => folder.id),
+    [root.id],
+  );
+  assert.deepEqual(
+    afterChildSnapshot.items.map((item) => item.message.id),
+    [favoriteMessageId],
+  );
+
+  const cleared = await fetch(`${baseUrl}/api/v1/messages`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${favoriteToken}` },
+  });
+  assert.equal(cleared.status, 204);
+  const history = await fetch(`${baseUrl}/api/v1/messages`, {
+    headers: { Authorization: `Bearer ${favoriteToken}` },
+  });
+  const historyBody = (await history.json()) as {
+    items: { id: string }[];
+  };
+  assert.deepEqual(
+    historyBody.items.map((message) => message.id),
+    [favoriteMessageId],
+  );
+  const preservedFile = await fetch(`${baseUrl}/api/v1/files/${uploadId}`, {
+    headers: { Authorization: `Bearer ${favoriteToken}` },
+  });
+  assert.equal(preservedFile.status, 200);
+
+  const deletedMessage = await fetch(
+    `${baseUrl}/api/v1/messages/${favoriteMessageId}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${favoriteToken}` },
+    },
+  );
+  assert.equal(deletedMessage.status, 204);
+  const emptyFavorites = await fetch(`${baseUrl}/api/v1/favorites`, {
+    headers: { Authorization: `Bearer ${favoriteToken}` },
+  });
+  assert.deepEqual(
+    ((await emptyFavorites.json()) as { items: unknown[] }).items,
+    [],
+  );
+  const deletedFile = await fetch(`${baseUrl}/api/v1/files/${uploadId}`, {
+    headers: { Authorization: `Bearer ${favoriteToken}` },
+  });
+  assert.equal(deletedFile.status, 404);
+
+  const deletedRoot = await fetch(
+    `${baseUrl}/api/v1/favorite-folders/${root.id}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${favoriteToken}` },
+    },
+  );
+  assert.equal(deletedRoot.status, 204);
+
+  const defaultMessageId = randomUUID();
+  assert.equal(
+    (
+      await fetch(`${baseUrl}/api/v1/messages`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          id: defaultMessageId,
+          text: "默认收藏",
+          attachmentIds: [],
+        }),
+      })
+    ).status,
+    201,
+  );
+  const defaultFavorite = await fetch(
+    `${baseUrl}/api/v1/messages/${defaultMessageId}/favorite`,
+    {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({}),
+    },
+  );
+  assert.equal(defaultFavorite.status, 200);
+  assert.equal(
+    ((await defaultFavorite.json()) as { folderId: string }).folderId,
+    "00000000-0000-4000-8000-000000000001",
+  );
+  const deleteDefaultMessage = await fetch(
+    `${baseUrl}/api/v1/messages/${defaultMessageId}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${favoriteToken}` },
+    },
+  );
+  assert.equal(deleteDefaultMessage.status, 204);
+});
+
 test("clears all messages and files without deleting the account or session", async () => {
   const db = openDatabase(dataDir);
   await setAccount(db, "owner", "test-password");
