@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 
 import '../../model/picked_file.dart';
 import '../ui_helpers.dart';
@@ -28,6 +29,25 @@ class MessageComposer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    void insertNewline() {
+      final value = controller.value;
+      final selection = value.selection;
+      if (!selection.isValid) {
+        controller.text = '${controller.text}\n';
+        return;
+      }
+      final text = value.text.replaceRange(
+        selection.start,
+        selection.end,
+        '\n',
+      );
+      controller.value = value.copyWith(
+        text: text,
+        selection: TextSelection.collapsed(offset: selection.start + 1),
+        composing: TextRange.empty,
+      );
+    }
+
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
       color: Theme.of(context).scaffoldBackgroundColor,
@@ -85,20 +105,35 @@ class MessageComposer extends StatelessWidget {
                       : const Icon(Icons.attach_file_rounded),
                 ),
                 Expanded(
-                  child: TextField(
-                    controller: controller,
-                    focusNode: focusNode,
-                    minLines: 1,
-                    maxLines: 6,
-                    keyboardType: TextInputType.multiline,
-                    textInputAction: TextInputAction.newline,
-                    decoration: const InputDecoration(
-                      hintText: '输入文字，或粘贴文件 / 图片',
-                      filled: false,
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      contentPadding: EdgeInsets.symmetric(vertical: 12),
+                  child: CallbackShortcuts(
+                    bindings: {
+                      const SingleActivator(LogicalKeyboardKey.enter): onSend,
+                      const SingleActivator(LogicalKeyboardKey.numpadEnter):
+                          onSend,
+                      const SingleActivator(
+                        LogicalKeyboardKey.enter,
+                        shift: true,
+                      ): insertNewline,
+                      const SingleActivator(
+                        LogicalKeyboardKey.numpadEnter,
+                        shift: true,
+                      ): insertNewline,
+                    },
+                    child: TextField(
+                      controller: controller,
+                      focusNode: focusNode,
+                      minLines: 1,
+                      maxLines: 6,
+                      keyboardType: TextInputType.multiline,
+                      textInputAction: TextInputAction.newline,
+                      decoration: const InputDecoration(
+                        hintText: '输入文字，或粘贴文件 / 图片',
+                        filled: false,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        contentPadding: EdgeInsets.symmetric(vertical: 12),
+                      ),
                     ),
                   ),
                 ),

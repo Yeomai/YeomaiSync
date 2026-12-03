@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../platform/external_links.dart';
 import '../../sync/sync_controller.dart';
 import '../theme.dart';
 
@@ -172,7 +173,7 @@ class HomeHeader extends StatelessWidget {
               MenuItemButton(
                 leadingIcon: const Icon(Icons.info_outline_rounded),
                 onPressed: onAbout,
-                child: const Text('关于'),
+                child: const Text('关于 $appVersion'),
               ),
               MenuItemButton(
                 leadingIcon: const Icon(Icons.logout_rounded),

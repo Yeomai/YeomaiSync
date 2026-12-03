@@ -134,7 +134,7 @@ class _MessageCardState extends State<MessageCard>
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 160),
               curve: Curves.easeOut,
-              constraints: const BoxConstraints(maxWidth: 680),
+              width: double.infinity,
               padding: const EdgeInsets.fromLTRB(14, 11, 8, 10),
               decoration: BoxDecoration(
                 color: _hovered
