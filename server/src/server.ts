@@ -31,7 +31,11 @@ import { openDatabase } from "./db.js";
 import { ApiError, sendError } from "./errors.js";
 import type {
   Attachment,
+  DirectTransfer,
+  DirectTransferFile,
+  DirectTransferStatus,
   Message,
+  RegisteredDevice,
   SessionMetadata,
   UploadRecord,
 } from "./types.js";
@@ -47,7 +51,26 @@ type MessageRow = {
   id: string;
   seq: number;
   text: string;
+  kind: "shared" | "lan_transfer";
   created_at: string;
+};
+
+type DirectTransferRow = {
+  id: string;
+  message_seq: number;
+  sender_device_id: string;
+  sender_name: string;
+  sender_platform: string;
+  recipient_device_id: string;
+  recipient_name: string;
+  recipient_platform: string;
+  text: string;
+  status: DirectTransferStatus;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  error_code: string | null;
+  error_message: string | null;
 };
 
 type FavoriteFolderRow = {
@@ -67,6 +90,36 @@ const UUID_PATTERN =
 const DEFAULT_FAVORITE_FOLDER_ID = "00000000-0000-4000-8000-000000000001";
 const UPLOAD_COLUMNS =
   "id, original_name AS originalName, mime, size, stored_name AS storedName, sha256, status, created_at AS createdAt";
+const DIRECT_TRANSFER_STATUSES = new Set<DirectTransferStatus>([
+  "waiting",
+  "transferring",
+  "verifying",
+  "completed",
+  "rejected",
+  "canceled",
+  "failed",
+  "expired",
+]);
+const TERMINAL_DIRECT_STATUSES = new Set<DirectTransferStatus>([
+  "completed",
+  "rejected",
+  "canceled",
+  "failed",
+  "expired",
+]);
+const DIRECT_TRANSITIONS: Record<
+  DirectTransferStatus,
+  ReadonlySet<DirectTransferStatus>
+> = {
+  waiting: new Set(["transferring", "rejected", "canceled", "failed", "expired"]),
+  transferring: new Set(["verifying", "canceled", "failed", "expired"]),
+  verifying: new Set(["completed", "failed", "expired"]),
+  completed: new Set(),
+  rejected: new Set(),
+  canceled: new Set(),
+  failed: new Set(),
+  expired: new Set(),
+};
 
 function assertUuid(value: unknown, field: string): string {
   if (typeof value !== "string" || !UUID_PATTERN.test(value)) {
@@ -90,6 +143,34 @@ function decodeFileName(value: string | undefined): string {
     .slice(0, 255) || "未命名附件";
 }
 
+function directFileName(value: unknown, position: number): string {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new ApiError(400, "invalid_file", `files[${position}].name 不能为空`);
+  }
+  const name = path
+    .basename(value.trim())
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .slice(0, 255);
+  if (!name) throw new ApiError(400, "invalid_file", `files[${position}].name 不合法`);
+  return name;
+}
+
+function directTransferStatus(value: unknown): DirectTransferStatus {
+  if (
+    typeof value !== "string" ||
+    !DIRECT_TRANSFER_STATUSES.has(value as DirectTransferStatus)
+  ) {
+    throw new ApiError(400, "invalid_status", "直传状态不合法");
+  }
+  return value as DirectTransferStatus;
+}
+
+function formatBytes(value: number): string {
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function messageFromRow(db: DatabaseSync, row: MessageRow): Message {
   const attachments = db
     .prepare(
@@ -100,7 +181,7 @@ function messageFromRow(db: DatabaseSync, row: MessageRow): Message {
        ORDER BY ma.position ASC`,
     )
     .all(row.seq) as AttachmentRow[];
-  return {
+  const message: Message = {
     id: row.id,
     seq: Number(row.seq),
     text: row.text,
@@ -112,20 +193,84 @@ function messageFromRow(db: DatabaseSync, row: MessageRow): Message {
         size: Number(attachment.size),
       }),
     ),
+    kind: row.kind,
     createdAt: row.created_at,
+  };
+  if (row.kind === "lan_transfer") {
+    message.directTransfer = directTransferFromSeq(db, Number(row.seq));
+  }
+  return message;
+}
+
+function directTransferFromSeq(
+  db: DatabaseSync,
+  seq: number,
+): DirectTransfer | undefined {
+  const row = db
+    .prepare(
+      `SELECT id, message_seq, sender_device_id, sender_name, sender_platform,
+              recipient_device_id, recipient_name, recipient_platform, text, status,
+              created_at, updated_at, completed_at, error_code, error_message
+       FROM direct_transfers
+       WHERE message_seq = ?`,
+    )
+    .get(seq) as DirectTransferRow | undefined;
+  if (!row) return undefined;
+  const files = db
+    .prepare(
+      `SELECT file_id, name, mime, size, sha256
+       FROM direct_transfer_files
+       WHERE transfer_id = ?
+       ORDER BY position ASC`,
+    )
+    .all(row.id) as {
+    file_id: string;
+    name: string;
+    mime: string;
+    size: number;
+    sha256: string;
+  }[];
+  return {
+    transferId: row.id,
+    status: row.status,
+    sender: {
+      id: row.sender_device_id,
+      name: row.sender_name,
+      platform: row.sender_platform,
+    },
+    recipient: {
+      id: row.recipient_device_id,
+      name: row.recipient_name,
+      platform: row.recipient_platform,
+    },
+    text: row.text,
+    files: files.map(
+      (file): DirectTransferFile => ({
+        id: file.file_id,
+        name: file.name,
+        mime: file.mime,
+        size: Number(file.size),
+        sha256: file.sha256,
+      }),
+    ),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    completedAt: row.completed_at,
+    errorCode: row.error_code,
+    errorMessage: row.error_message,
   };
 }
 
 function getMessageById(db: DatabaseSync, id: string): Message | null {
   const row = db
-    .prepare("SELECT id, seq, text, created_at FROM messages WHERE id = ?")
+    .prepare("SELECT id, seq, text, kind, created_at FROM messages WHERE id = ?")
     .get(id) as MessageRow | undefined;
   return row ? messageFromRow(db, row) : null;
 }
 
 function getMessageBySeq(db: DatabaseSync, seq: number): Message {
   const row = db
-    .prepare("SELECT id, seq, text, created_at FROM messages WHERE seq = ?")
+    .prepare("SELECT id, seq, text, kind, created_at FROM messages WHERE seq = ?")
     .get(seq) as MessageRow;
   return messageFromRow(db, row);
 }
@@ -140,7 +285,7 @@ function listMessages(
   if (before != null) {
     rows = db
       .prepare(
-        "SELECT id, seq, text, created_at FROM messages WHERE seq < ? ORDER BY seq DESC LIMIT ?",
+        "SELECT id, seq, text, kind, created_at FROM messages WHERE seq < ? ORDER BY seq DESC LIMIT ?",
       )
       .all(before, limit + 1) as MessageRow[];
     const hasMore = rows.length > limit;
@@ -150,7 +295,7 @@ function listMessages(
   if (after != null) {
     rows = db
       .prepare(
-        "SELECT id, seq, text, created_at FROM messages WHERE seq > ? ORDER BY seq ASC LIMIT ?",
+        "SELECT id, seq, text, kind, created_at FROM messages WHERE seq > ? ORDER BY seq ASC LIMIT ?",
       )
       .all(after, limit + 1) as MessageRow[];
     const hasMore = rows.length > limit;
@@ -158,7 +303,7 @@ function listMessages(
     return { items: rows.map((row) => messageFromRow(db, row)), hasMore };
   }
   rows = db
-    .prepare("SELECT id, seq, text, created_at FROM messages ORDER BY seq DESC LIMIT ?")
+    .prepare("SELECT id, seq, text, kind, created_at FROM messages ORDER BY seq DESC LIMIT ?")
     .all(limit + 1) as MessageRow[];
   const hasMore = rows.length > limit;
   rows = rows.slice(0, limit).reverse();
@@ -173,7 +318,7 @@ function searchMessages(
 ): { items: Message[]; hasMore: boolean } {
   // shortcut: this scans the single-account timeline; upgrade to FTS5 if it grows very large.
   let sql = `
-    SELECT m.id, m.seq, m.text, m.created_at
+    SELECT m.id, m.seq, m.text, m.kind, m.created_at
     FROM messages m
     WHERE (
       instr(lower(m.text), lower(?)) > 0
@@ -184,8 +329,15 @@ function searchMessages(
         WHERE ma.message_seq = m.seq
           AND instr(lower(a.original_name), lower(?)) > 0
       )
+      OR EXISTS (
+        SELECT 1
+        FROM direct_transfers dt
+        JOIN direct_transfer_files dtf ON dtf.transfer_id = dt.id
+        WHERE dt.message_seq = m.seq
+          AND instr(lower(dtf.name), lower(?)) > 0
+      )
     )`;
-  const parameters: (string | number)[] = [query, query];
+  const parameters: (string | number)[] = [query, query, query];
   if (before != null) {
     sql += " AND m.seq < ?";
     parameters.push(before);
@@ -211,7 +363,7 @@ function listFavoriteFolders(db: DatabaseSync): FavoriteFolderRow[] {
 function listFavorites(db: DatabaseSync) {
   const rows = db
     .prepare(
-      `SELECT m.id, m.seq, m.text, m.created_at,
+      `SELECT m.id, m.seq, m.text, m.kind, m.created_at,
               f.folder_id, f.created_at AS favorite_created_at
        FROM message_favorites f
        JOIN messages m ON m.seq = f.message_seq
@@ -322,6 +474,68 @@ function sessionMetadata(body: {
   };
 }
 
+function currentDeviceId(db: DatabaseSync, sessionId: string): string | null {
+  const row = db
+    .prepare("SELECT device_id AS deviceId FROM sessions WHERE id = ?")
+    .get(sessionId) as { deviceId: string | null } | undefined;
+  return row?.deviceId ?? null;
+}
+
+function listRegisteredDevices(
+  db: DatabaseSync,
+  sessionId: string,
+  isSessionOnline: (id: string) => boolean,
+): RegisteredDevice[] {
+  const ownDeviceId = currentDeviceId(db, sessionId);
+  const rows = db
+    .prepare(
+      `SELECT s.id AS session_id, s.device_id AS device_id,
+              s.device_name AS device_name, s.platform,
+              s.last_seen_at AS last_seen_at, s.created_at AS created_at,
+              d.public_key, d.key_generation
+       FROM sessions s
+       LEFT JOIN devices d ON d.id = s.device_id
+       WHERE s.expires_at > ? AND s.device_id IS NOT NULL
+       ORDER BY COALESCE(s.last_seen_at, s.created_at) DESC`,
+    )
+    .all(new Date().toISOString()) as {
+    session_id: string;
+    device_id: string;
+    device_name: string | null;
+    platform: string | null;
+    last_seen_at: string | null;
+    created_at: string;
+    public_key: string | null;
+    key_generation: number | null;
+  }[];
+  const byDevice = new Map<string, RegisteredDevice>();
+  for (const row of rows) {
+    const existing = byDevice.get(row.device_id);
+    if (existing) {
+      existing.online ||= isSessionOnline(row.session_id);
+      if (row.last_seen_at && (!existing.lastSeenAt || row.last_seen_at > existing.lastSeenAt)) {
+        existing.lastSeenAt = row.last_seen_at;
+      }
+      continue;
+    }
+    byDevice.set(row.device_id, {
+      id: row.device_id,
+      name: row.device_name,
+      platform: row.platform,
+      online: isSessionOnline(row.session_id),
+      current: row.device_id === ownDeviceId,
+      lastSeenAt: row.last_seen_at,
+      publicKey: row.public_key,
+      keyGeneration: row.key_generation == null ? null : Number(row.key_generation),
+    });
+  }
+  return [...byDevice.values()].sort((left, right) => {
+    if (left.current !== right.current) return left.current ? -1 : 1;
+    if (left.online !== right.online) return left.online ? -1 : 1;
+    return (right.lastSeenAt ?? "").localeCompare(left.lastSeenAt ?? "");
+  });
+}
+
 function mediaFilePath(config: Config, storedName: string): string {
   if (path.basename(storedName) !== storedName) {
     throw new ApiError(500, "invalid_storage_path", "媒体存储路径异常");
@@ -341,6 +555,7 @@ async function removeFile(filePath: string, log: FastifyInstance["log"]): Promis
 
 function createWebSocketHub(app: FastifyInstance, db: DatabaseSync) {
   const clients = new Map<WebSocket, string>();
+  const alive = new Map<WebSocket, boolean>();
 
   function broadcast(payload: unknown): void {
     const message = JSON.stringify(payload);
@@ -357,9 +572,42 @@ function createWebSocketHub(app: FastifyInstance, db: DatabaseSync) {
   };
 
   const heartbeat = setInterval(() => {
-    for (const client of clients.keys()) client.ping();
+    for (const client of clients.keys()) {
+      if (!alive.get(client)) {
+        client.terminate();
+        continue;
+      }
+      alive.set(client, false);
+      client.ping();
+    }
   }, 25_000);
   heartbeat.unref();
+
+  function sendDevicesSnapshot(client: WebSocket, sessionId: string): void {
+    if (client.readyState !== 1) return;
+    client.send(
+      JSON.stringify({
+        type: "devices.snapshot",
+        items: listRegisteredDevices(db, sessionId, (id) =>
+          [...clients.values()].includes(id),
+        ),
+      }),
+    );
+  }
+
+  function broadcastDevicesChanged(): void {
+    for (const [client, sessionId] of clients) {
+      if (client.readyState !== 1) continue;
+      client.send(
+        JSON.stringify({
+          type: "devices.changed",
+          items: listRegisteredDevices(db, sessionId, (id) =>
+            [...clients.values()].includes(id),
+          ),
+        }),
+      );
+    }
+  }
 
   function disconnectSession(sessionId: string): void {
     for (const [client, clientSessionId] of clients) {
@@ -389,14 +637,18 @@ function createWebSocketHub(app: FastifyInstance, db: DatabaseSync) {
     clearInterval(heartbeat);
     for (const client of clients.keys()) client.close(1001, "server closing");
     clients.clear();
+    alive.clear();
   });
 
   return {
     clients,
+    alive,
     broadcast,
+    broadcastDevicesChanged,
     disconnectAllExcept,
     disconnectSession,
     isOnline: (sessionId: string) => [...clients.values()].includes(sessionId),
+    sendDevicesSnapshot,
     latestSeq,
   };
 }
@@ -431,6 +683,27 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
   );
 
   const hub = createWebSocketHub(app, db);
+  const expireStaleDirectTransfers = (): void => {
+    const cutoff = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+    const stale = db
+      .prepare(
+        `SELECT id FROM direct_transfers
+         WHERE status IN ('waiting', 'transferring', 'verifying')
+           AND updated_at < ?`,
+      )
+      .all(cutoff) as { id: string }[];
+    const update = db.prepare(
+      `UPDATE direct_transfers
+       SET status = 'expired', updated_at = ?, error_code = 'transfer_timeout',
+           error_message = '直传超过 30 分钟没有更新'
+       WHERE id = ?`,
+    );
+    for (const transfer of stale) {
+      update.run(new Date().toISOString(), transfer.id);
+      const message = getMessageById(db, transfer.id);
+      if (message) hub.broadcast({ type: "message.updated", message });
+    }
+  };
   const cleanupStaleTempFiles = async () => {
     try {
       const tempDir = path.join(config.dataDir, "tmp");
@@ -464,6 +737,7 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
       await removeFile(mediaFilePath(config, upload.stored_name), app.log);
     }
     db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(now);
+    expireStaleDirectTransfers();
   });
 
   const cleanupTimer = setInterval(async () => {
@@ -482,9 +756,12 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
     }
   }, 60 * 60 * 1000);
   cleanupTimer.unref();
+  const directTransferTimer = setInterval(expireStaleDirectTransfers, 60_000);
+  directTransferTimer.unref();
 
   app.addHook("onClose", async () => {
     clearInterval(cleanupTimer);
+    clearInterval(directTransferTimer);
     db.close();
   });
 
@@ -603,6 +880,81 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
     return { username: account.username };
   });
 
+  app.put<{
+    Body: {
+      deviceId?: unknown;
+      name?: unknown;
+      platform?: unknown;
+      publicKey?: unknown;
+      keyGeneration?: unknown;
+    };
+  }>("/api/v1/devices/self", async (request) => {
+    const currentSession = authenticate(db, request);
+    const deviceId = assertUuid(request.body?.deviceId, "deviceId");
+    if (!currentSession.deviceId || currentSession.deviceId !== deviceId) {
+      throw new ApiError(403, "device_mismatch", "设备与会话不一致");
+    }
+    const publicKey = request.body?.publicKey;
+    if (
+      typeof publicKey !== "string" ||
+      !/^[A-Za-z0-9_-]{43}$/.test(publicKey) ||
+      Buffer.from(publicKey, "base64url").length !== 32
+    ) {
+      throw new ApiError(400, "invalid_public_key", "设备公钥格式不合法");
+    }
+    const keyGeneration = Number(request.body?.keyGeneration);
+    if (!Number.isSafeInteger(keyGeneration) || keyGeneration < 1) {
+      throw new ApiError(400, "invalid_key_generation", "设备公钥代次不合法");
+    }
+    const name =
+      typeof request.body?.name === "string" && request.body.name.trim()
+        ? request.body.name.trim().slice(0, 200)
+        : currentSession.deviceName;
+    const platform =
+      typeof request.body?.platform === "string" && request.body.platform.trim()
+        ? request.body.platform.trim().slice(0, 50)
+        : currentSession.platform;
+    updateSessionMetadata(db, currentSession.id, {
+      deviceName: name,
+      platform,
+    });
+    const existing = db
+      .prepare(
+        "SELECT public_key AS publicKey, key_generation AS keyGeneration FROM devices WHERE id = ?",
+      )
+      .get(deviceId) as
+      | { publicKey: string; keyGeneration: number }
+      | undefined;
+    if (existing && Number(existing.keyGeneration) > keyGeneration) {
+      throw new ApiError(409, "stale_key_generation", "设备公钥代次已更新");
+    }
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO devices
+       (id, public_key, key_generation, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         public_key = excluded.public_key,
+         key_generation = excluded.key_generation,
+         updated_at = excluded.updated_at`,
+    ).run(deviceId, publicKey, keyGeneration, now, now);
+    hub.broadcastDevicesChanged();
+    return {
+      id: deviceId,
+      name,
+      platform,
+      publicKey,
+      keyGeneration,
+    };
+  });
+
+  app.get("/api/v1/devices", async (request) => {
+    const currentSession = authenticate(db, request);
+    return {
+      items: listRegisteredDevices(db, currentSession.id, hub.isOnline),
+    };
+  });
+
   app.get("/api/v1/auth/sessions", async (request) => {
     const currentSession = authenticate(db, request);
     const rows = db
@@ -699,6 +1051,249 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
     const expiredCookie = clearSessionCookie(config.cookieSecure);
     reply.clearCookie(expiredCookie.name, expiredCookie.options);
     return reply.code(204).send();
+  });
+
+  app.post<{
+    Body: {
+      transferId?: unknown;
+      recipientDeviceId?: unknown;
+      status?: unknown;
+      text?: unknown;
+      files?: unknown;
+    };
+  }>("/api/v1/direct-transfers", async (request, reply) => {
+    const currentSession = authenticate(db, request);
+    if (!currentSession.deviceId) {
+      throw new ApiError(409, "device_not_registered", "当前设备尚未完成设备登记");
+    }
+    const senderDevice = db
+      .prepare("SELECT id FROM devices WHERE id = ?")
+      .get(currentSession.deviceId) as { id: string } | undefined;
+    if (!senderDevice) {
+      throw new ApiError(409, "device_not_registered", "当前设备尚未完成公钥登记");
+    }
+    const transferId = assertUuid(request.body?.transferId, "transferId");
+    const recipientDeviceId = assertUuid(
+      request.body?.recipientDeviceId,
+      "recipientDeviceId",
+    );
+    if (recipientDeviceId === currentSession.deviceId) {
+      throw new ApiError(400, "same_device", "不能向当前设备发送局域网文件");
+    }
+    const recipient = db
+      .prepare("SELECT id FROM devices WHERE id = ?")
+      .get(recipientDeviceId) as { id: string } | undefined;
+    if (!recipient) {
+      throw new ApiError(404, "device_not_found", "接收设备不存在");
+    }
+    const status = directTransferStatus(request.body?.status ?? "waiting");
+    if (status !== "waiting") {
+      throw new ApiError(400, "invalid_initial_status", "直传记录必须以等待状态创建");
+    }
+    const text =
+      typeof request.body?.text === "string" ? request.body.text : "";
+    if (text.length > 10_000) {
+      throw new ApiError(400, "text_too_long", "文字不能超过 10000 个字符");
+    }
+    const rawFiles = request.body?.files;
+    if (!Array.isArray(rawFiles) || rawFiles.length > 4) {
+      throw new ApiError(400, "invalid_files", "每次直传最多包含 4 个文件");
+    }
+    const files: DirectTransferFile[] = rawFiles.map((value, position) => {
+      if (!value || typeof value !== "object") {
+        throw new ApiError(400, "invalid_file", `files[${position}] 不合法`);
+      }
+      const file = value as Record<string, unknown>;
+      const id = assertUuid(file.id, `files[${position}].id`);
+      const name = directFileName(file.name, position);
+      const mime =
+        typeof file.mime === "string" && file.mime.trim()
+          ? file.mime.trim().slice(0, 255)
+          : "application/octet-stream";
+      const size = Number(file.size);
+      if (
+        !Number.isSafeInteger(size) ||
+        size <= 0 ||
+        size > config.maxUploadBytes
+      ) {
+        throw new ApiError(413, "direct_file_too_large", "单个直传文件大小不合法");
+      }
+      const sha256 = typeof file.sha256 === "string" ? file.sha256.toLowerCase() : "";
+      if (!/^[0-9a-f]{64}$/.test(sha256)) {
+        throw new ApiError(400, "invalid_sha256", "文件 SHA-256 格式不合法");
+      }
+      return { id, name, mime, size, sha256 };
+    });
+    if (new Set(files.map((file) => file.id)).size !== files.length) {
+      throw new ApiError(400, "duplicate_file", "直传文件 ID 不能重复");
+    }
+    if (!text.trim() && files.length === 0) {
+      throw new ApiError(400, "empty_message", "消息不能为空");
+    }
+    if (files.reduce((sum, file) => sum + file.size, 0) > config.maxMessageBytes) {
+      throw new ApiError(413, "direct_message_too_large", "单次直传文件总大小超过限制");
+    }
+
+    const existing = getMessageById(db, transferId);
+    if (existing) {
+      const transfer = existing.directTransfer;
+      const same =
+        transfer?.recipient.id === recipientDeviceId &&
+        (transfer.text ?? "") === text &&
+        transfer.files.length === files.length &&
+        transfer.files.every(
+          (file, index) =>
+            file.id === files[index].id &&
+            file.name === files[index].name &&
+            file.size === files[index].size &&
+            file.sha256 === files[index].sha256,
+        );
+      if (!same) {
+        throw new ApiError(
+          409,
+          "direct_transfer_conflict",
+          "直传 ID 已存在，但请求内容不一致",
+        );
+      }
+      return reply.code(200).send(existing);
+    }
+
+    const senderName = currentSession.deviceName ?? "未知设备";
+    const senderPlatform = currentSession.platform ?? "unknown";
+    const recipientSession = db
+      .prepare(
+        `SELECT device_name AS deviceName, platform
+         FROM sessions
+         WHERE device_id = ? AND expires_at > ?
+         ORDER BY COALESCE(last_seen_at, created_at) DESC LIMIT 1`,
+      )
+      .get(recipientDeviceId, new Date().toISOString()) as
+      | { deviceName: string | null; platform: string | null }
+      | undefined;
+    const recipientName = recipientSession?.deviceName ?? "未知设备";
+    const recipientPlatform = recipientSession?.platform ?? "unknown";
+    const totalSize = files.reduce((sum, file) => sum + file.size, 0);
+    const createdAt = new Date().toISOString();
+    const summary =
+      `局域网直传：${senderName} → ${recipientName}`
+      + `（${files.length} 个文件，${formatBytes(totalSize)}）`;
+    let seq = 0;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = db
+        .prepare(
+          "INSERT INTO messages (id, text, kind, created_at) VALUES (?, ?, 'lan_transfer', ?)",
+        )
+        .run(transferId, summary, createdAt);
+      seq = Number(result.lastInsertRowid);
+      db.prepare(
+        `INSERT INTO direct_transfers
+         (id, message_seq, sender_device_id, sender_name, sender_platform,
+          recipient_device_id, recipient_name, recipient_platform, text, status,
+          created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        transferId,
+        seq,
+        currentSession.deviceId,
+        senderName,
+        senderPlatform,
+        recipientDeviceId,
+        recipientName,
+        recipientPlatform,
+        text,
+        status,
+        createdAt,
+        createdAt,
+      );
+      const insertFile = db.prepare(
+        `INSERT INTO direct_transfer_files
+         (transfer_id, file_id, position, name, mime, size, sha256)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      files.forEach((file, index) => {
+        insertFile.run(
+          transferId,
+          file.id,
+          index + 1,
+          file.name,
+          file.mime,
+          file.size,
+          file.sha256,
+        );
+      });
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      const duplicate = getMessageById(db, transferId);
+      if (duplicate) return reply.code(200).send(duplicate);
+      throw error;
+    }
+    const message = getMessageBySeq(db, seq);
+    hub.broadcast({ type: "message.created", message });
+    return reply.code(201).send(message);
+  });
+
+  app.patch<{
+    Params: { transferId: string };
+    Body: { status?: unknown; errorCode?: unknown; errorMessage?: unknown };
+  }>("/api/v1/direct-transfers/:transferId", async (request) => {
+    const currentSession = authenticate(db, request);
+    if (!currentSession.deviceId) {
+      throw new ApiError(403, "device_mismatch", "当前设备未绑定会话");
+    }
+    const transferId = assertUuid(request.params.transferId, "transferId");
+    const row = db
+      .prepare(
+        `SELECT id, sender_device_id, status, created_at
+         FROM direct_transfers WHERE id = ?`,
+      )
+      .get(transferId) as
+      | {
+          id: string;
+          sender_device_id: string;
+          status: DirectTransferStatus;
+          created_at: string;
+        }
+      | undefined;
+    if (!row) throw new ApiError(404, "direct_transfer_not_found", "直传记录不存在");
+    if (row.sender_device_id !== currentSession.deviceId) {
+      throw new ApiError(403, "direct_transfer_forbidden", "只能更新本机发起的直传");
+    }
+    const nextStatus = directTransferStatus(request.body?.status);
+    if (row.status === nextStatus) return getMessageById(db, transferId);
+    if (
+      TERMINAL_DIRECT_STATUSES.has(row.status) ||
+      !DIRECT_TRANSITIONS[row.status].has(nextStatus)
+    ) {
+      throw new ApiError(409, "invalid_transition", "直传状态转换不合法");
+    }
+    const errorCode =
+      typeof request.body?.errorCode === "string"
+        ? request.body.errorCode.trim().slice(0, 100) || null
+        : null;
+    const errorMessage =
+      typeof request.body?.errorMessage === "string"
+        ? request.body.errorMessage.trim().slice(0, 500) || null
+        : null;
+    const updatedAt = new Date().toISOString();
+    db.prepare(
+      `UPDATE direct_transfers
+       SET status = ?, updated_at = ?, completed_at = ?,
+           error_code = ?, error_message = ?
+       WHERE id = ?`,
+    ).run(
+      nextStatus,
+      updatedAt,
+      nextStatus === "completed" ? updatedAt : null,
+      errorCode,
+      errorMessage,
+      transferId,
+    );
+    const message = getMessageById(db, transferId);
+    if (!message) throw new ApiError(404, "message_not_found", "直传消息不存在");
+    hub.broadcast({ type: "message.updated", message });
+    return message;
   });
 
   app.put<{ Params: { uploadId: string } }>(
@@ -1056,13 +1651,13 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
 
   app.put<{
     Params: { id: string };
-    Body: { folderId?: unknown };
+    Body: { folderId?: unknown; attachmentIds?: unknown };
   }>("/api/v1/messages/:id/favorite", async (request) => {
     authenticate(db, request);
     const messageId = assertUuid(request.params.id, "id");
     const message = db
-      .prepare("SELECT seq FROM messages WHERE id = ?")
-      .get(messageId) as { seq: number } | undefined;
+      .prepare("SELECT seq, kind FROM messages WHERE id = ?")
+      .get(messageId) as { seq: number; kind: "shared" | "lan_transfer" } | undefined;
     if (!message) throw new ApiError(404, "message_not_found", "消息不存在");
     const existingFavorite = db
       .prepare("SELECT folder_id FROM message_favorites WHERE message_seq = ?")
@@ -1075,15 +1670,102 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
       folderId = assertUuid(requestedFolderId, "folderId");
       getFavoriteFolder(db, folderId);
     }
-    db.prepare(
-      `INSERT INTO message_favorites (message_seq, folder_id, created_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(message_seq) DO UPDATE SET
-         folder_id = excluded.folder_id,
-         created_at = excluded.created_at`,
-    ).run(Number(message.seq), folderId, new Date().toISOString());
+    const archiveRequested = request.body?.attachmentIds !== undefined;
+    let conversion:
+      | {
+          uploads: UploadRecord[];
+          files: DirectTransferFile[];
+          text: string;
+        }
+      | undefined;
+    if (message.kind === "lan_transfer" && archiveRequested) {
+      const rawAttachmentIds = request.body?.attachmentIds;
+      if (!Array.isArray(rawAttachmentIds) || rawAttachmentIds.length > 4) {
+        throw new ApiError(400, "invalid_attachments", "每条消息最多包含 4 个附件");
+      }
+      const attachmentIds = rawAttachmentIds.map((value, index) =>
+        assertUuid(value, `attachmentIds[${index}]`),
+      );
+      if (new Set(attachmentIds).size !== attachmentIds.length) {
+        throw new ApiError(400, "duplicate_attachment", "附件 ID 不能重复");
+      }
+      const transfer = directTransferFromSeq(db, Number(message.seq));
+      if (!transfer) throw new ApiError(404, "direct_transfer_not_found", "直传记录不存在");
+      if (transfer.status !== "completed") {
+        throw new ApiError(409, "direct_transfer_incomplete", "直传尚未完成，不能转为服务器收藏");
+      }
+      if (
+        transfer.files.length !== attachmentIds.length ||
+        transfer.files.some((file, index) => file.id !== attachmentIds[index])
+      ) {
+        throw new ApiError(409, "direct_files_mismatch", "上传文件与直传记录不一致");
+      }
+      const uploads = transfer.files.map((file) => {
+        const upload = db
+          .prepare(`SELECT ${UPLOAD_COLUMNS} FROM uploads WHERE id = ?`)
+          .get(file.id) as UploadRecord | undefined;
+        if (
+          !upload ||
+          upload.status !== "pending" ||
+          upload.originalName !== file.name ||
+          Number(upload.size) !== file.size ||
+          upload.sha256 !== file.sha256
+        ) {
+          throw new ApiError(
+            409,
+            "favorite_file_unavailable",
+            "收藏文件尚未完整上传或校验失败",
+          );
+        }
+        return upload;
+      });
+      conversion = { uploads, files: transfer.files, text: transfer.text };
+    }
+
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (conversion) {
+        const attachedAt = new Date().toISOString();
+        const insertAttachment = db.prepare(
+          "INSERT INTO message_attachments (message_seq, attachment_id, position) VALUES (?, ?, ?)",
+        );
+        const markAttached = db.prepare(
+          "UPDATE uploads SET status = 'attached', attached_at = ? WHERE id = ?",
+        );
+        conversion.files.forEach((file, index) => {
+          insertAttachment.run(Number(message.seq), file.id, index + 1);
+          markAttached.run(attachedAt, file.id);
+        });
+        db.prepare("UPDATE messages SET text = ?, kind = 'shared' WHERE seq = ?").run(
+          conversion.text,
+          Number(message.seq),
+        );
+        db.prepare("DELETE FROM direct_transfers WHERE message_seq = ?").run(
+          Number(message.seq),
+        );
+      }
+      db.prepare(
+        `INSERT INTO message_favorites (message_seq, folder_id, created_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(message_seq) DO UPDATE SET
+           folder_id = excluded.folder_id,
+           created_at = excluded.created_at`,
+      ).run(Number(message.seq), folderId, new Date().toISOString());
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    if (conversion) {
+      const converted = getMessageById(db, messageId);
+      if (converted) hub.broadcast({ type: "message.updated", message: converted });
+    }
     hub.broadcast({ type: "favorites.changed" });
-    return { messageId, folderId };
+    return {
+      messageId,
+      folderId,
+      message: conversion ? getMessageById(db, messageId) : undefined,
+    };
   });
 
   app.delete<{ Params: { id: string } }>(
@@ -1246,9 +1928,21 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
       }
       touchSession(db, session.id);
       hub.clients.set(socket, session.id);
+      hub.alive.set(socket, true);
       socket.send(JSON.stringify({ type: "ready", latestSeq: hub.latestSeq() }));
-      socket.on("close", () => hub.clients.delete(socket));
-      socket.on("error", () => hub.clients.delete(socket));
+      hub.sendDevicesSnapshot(socket, session.id);
+      hub.broadcastDevicesChanged();
+      socket.on("pong", () => hub.alive.set(socket, true));
+      socket.on("close", () => {
+        hub.clients.delete(socket);
+        hub.alive.delete(socket);
+        hub.broadcastDevicesChanged();
+      });
+      socket.on("error", () => {
+        hub.clients.delete(socket);
+        hub.alive.delete(socket);
+        hub.broadcastDevicesChanged();
+      });
       socket.on("message", (raw) => {
         if (raw.toString() === "ping") socket.send(JSON.stringify({ type: "pong" }));
       });

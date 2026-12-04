@@ -1,6 +1,8 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:yeomai_sync/model/direct_transfer.dart';
 import 'package:yeomai_sync/model/message.dart';
 import 'package:yeomai_sync/platform/external_links.dart';
 import 'package:yeomai_sync/sync/sync_controller.dart';
@@ -89,6 +91,210 @@ void main() {
     expect(find.text('取消收藏'), findsOneWidget);
     expect(find.text('复制'), findsNothing);
     expect(find.text('全选'), findsNothing);
+  });
+
+  testWidgets('attachment action remains visible on a narrow mobile width', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var opened = 0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MessageCard(
+            message: Message(
+              id: 'attachment-message',
+              seq: 1,
+              text: '',
+              attachments: const [
+                Attachment(
+                  id: 'file',
+                  name: 'document.pdf',
+                  mime: 'application/pdf',
+                  size: 1024,
+                ),
+              ],
+              createdAt: DateTime.utc(2026),
+            ),
+            onOpenAttachment: (_) => opened += 1,
+            onPreviewImage: (_) async => Uint8List(0),
+            onDelete: () {},
+            imageUrl: (_) => '',
+            imageHeaders: const {},
+            downloadProgressFor: (_) => null,
+            isDownloaded: (_) => false,
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byTooltip('下载原文件'), findsOneWidget);
+    await tester.tap(find.byTooltip('下载原文件'));
+    expect(opened, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('received direct attachment exposes a view action', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    var opened = 0;
+    const file = DirectTransferFile(
+      id: 'direct-file',
+      name: 'photo.png',
+      mime: 'image/png',
+      size: 1024,
+      sha256:
+          'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    );
+    final timestamp = DateTime.utc(2026);
+    final directTransfer = DirectTransfer(
+      transferId: 'transfer',
+      status: DirectTransferStatus.completed,
+      sender: const DirectTransferDevice(
+        id: 'mac',
+        name: '家Mac',
+        platform: 'macos',
+      ),
+      recipient: const DirectTransferDevice(
+        id: 'phone',
+        name: '苹果手机',
+        platform: 'ios',
+      ),
+      text: '',
+      files: const [file],
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      completedAt: timestamp,
+      errorCode: null,
+      errorMessage: null,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MessageCard(
+            message: Message(
+              id: 'direct-message',
+              seq: 1,
+              text: '',
+              attachments: const [],
+              kind: MessageKind.lanTransfer,
+              directTransfer: directTransfer,
+              createdAt: timestamp,
+            ),
+            onOpenAttachment: (_) {},
+            onPreviewImage: (_) async => Uint8List(0),
+            onDelete: () {},
+            imageUrl: (_) => '',
+            imageHeaders: const {},
+            downloadProgressFor: (_) => null,
+            isDownloaded: (_) => false,
+            onOpenDirectFile: (_) => opened += 1,
+            directFilePath: (_) => '/tmp/photo.png',
+            onPreviewDirectFile: (_) async => Uint8List(0),
+            currentDeviceId: 'phone',
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byTooltip('查看文件'), findsOneWidget);
+    expect(find.text('家Mac'), findsOneWidget);
+    expect(find.text('发'), findsOneWidget);
+    await tester.tap(find.byTooltip('查看文件'));
+    expect(opened, 1);
+  });
+
+  testWidgets('direct message actions stay aligned to the right edge', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final timestamp = DateTime.utc(2026);
+    final directTransfer = DirectTransfer(
+      transferId: 'transfer',
+      status: DirectTransferStatus.completed,
+      sender: const DirectTransferDevice(
+        id: 'mac',
+        name: '家Mac',
+        platform: 'macos',
+      ),
+      recipient: const DirectTransferDevice(
+        id: 'phone',
+        name: '苹果手机',
+        platform: 'ios',
+      ),
+      text: '123',
+      files: const [],
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      completedAt: timestamp,
+      errorCode: null,
+      errorMessage: null,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              MessageCard(
+                message: Message(
+                  id: 'direct-message',
+                  seq: 1,
+                  text: '',
+                  attachments: const [],
+                  kind: MessageKind.lanTransfer,
+                  directTransfer: directTransfer,
+                  createdAt: timestamp,
+                ),
+                onOpenAttachment: (_) {},
+                onPreviewImage: (_) async => Uint8List(0),
+                onDelete: () {},
+                imageUrl: (_) => '',
+                imageHeaders: const {},
+                downloadProgressFor: (_) => null,
+                isDownloaded: (_) => false,
+                currentDeviceId: 'mac',
+              ),
+              MessageCard(
+                message: Message(
+                  id: 'shared-message',
+                  seq: 2,
+                  text: '456',
+                  attachments: const [],
+                  createdAt: timestamp,
+                ),
+                onOpenAttachment: (_) {},
+                onPreviewImage: (_) async => Uint8List(0),
+                onDelete: () {},
+                imageUrl: (_) => '',
+                imageHeaders: const {},
+                downloadProgressFor: (_) => null,
+                isDownloaded: (_) => false,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    final deleteButtons = find.byTooltip('删除记录');
+    expect(deleteButtons, findsNWidgets(2));
+    final directDeleteCenter = tester.getCenter(deleteButtons.at(0));
+    final sharedDeleteCenter = tester.getCenter(deleteButtons.at(1));
+    expect(find.text('苹果手机'), findsOneWidget);
+    expect(find.text('收'), findsOneWidget);
+    expect(directDeleteCenter.dx, greaterThan(270));
+    expect((directDeleteCenter.dx - sharedDeleteCenter.dx).abs(), lessThan(1));
   });
 
   testWidgets('enter sends while shift enter inserts a newline', (

@@ -19,6 +19,7 @@ import 'widgets/account_settings_dialog.dart';
 import 'widgets/composer.dart';
 import 'widgets/empty_state.dart';
 import 'widgets/home_header.dart';
+import 'widgets/lan_targets_bar.dart';
 import 'widgets/login_devices_dialog.dart';
 import 'widgets/message_card.dart';
 import 'widgets/pending_card.dart';
@@ -39,6 +40,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   late final FocusNode _inputFocus;
   bool _picking = false;
   bool _pasting = false;
+  String? _selectedDirectDeviceId;
 
   @override
   void initState() {
@@ -154,7 +156,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       if (result.isEmpty) return;
       final files = <PickedFile>[];
       for (final file in result) {
-        final bytes = kIsWeb ? await file.readAsBytes() : null;
+        final readBytes =
+            kIsWeb ||
+            defaultTargetPlatform == TargetPlatform.iOS ||
+            defaultTargetPlatform == TargetPlatform.android;
+        final bytes = readBytes ? await file.readAsBytes() : null;
         final size = await file.length() ?? bytes?.length ?? 0;
         files.add(
           PickedFile(
@@ -173,12 +179,37 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       setState(() {
         _selectedFiles.addAll(files.where((file) => file.size > 0));
       });
+    } catch (error) {
+      debugPrint('Failed to pick files: $error');
+      if (mounted) _showError('无法打开文件选择器，请稍后重试');
     } finally {
       if (mounted) setState(() => _picking = false);
     }
   }
 
   Future<void> _send() async {
+    final state = ref.read(syncControllerProvider);
+    final directTargets = state.onlineDevices
+        .where((device) => device.directCapable)
+        .toList(growable: false);
+    final selected = directTargets
+        .where((device) => device.id == _selectedDirectDeviceId)
+        .firstOrNull;
+    if (selected != null) {
+      final error = await ref
+          .read(syncControllerProvider.notifier)
+          .sendDirectTransfer(selected, List.of(_selectedFiles), _text.text);
+      if (error == null && mounted) {
+        _text.clear();
+        setState(() {
+          _selectedFiles.clear();
+          _selectedDirectDeviceId = null;
+        });
+      } else if (error != null && mounted) {
+        _showError(error);
+      }
+      return;
+    }
     final ok = await ref
         .read(syncControllerProvider.notifier)
         .queueMessage(_text.text, List.of(_selectedFiles));
@@ -186,6 +217,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       _text.clear();
       setState(_selectedFiles.clear);
     }
+  }
+
+  void _toggleDirectTarget(String deviceId) {
+    setState(() {
+      _selectedDirectDeviceId = _selectedDirectDeviceId == deviceId
+          ? null
+          : deviceId;
+    });
   }
 
   Future<void> _logout() async {
@@ -227,7 +266,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       builder: (_) => const AccountSettingsDialog(),
     );
     if (changed ?? false) {
-      _showError('用户名和密码已更新，其他设备需要重新登录');
+      _showError('个人信息已更新');
     }
   }
 
@@ -264,7 +303,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   Future<void> _favoriteMessage(Message message) async {
     final error = await ref
         .read(syncControllerProvider.notifier)
-        .favoriteMessage(message.id);
+        .favoriteMessage(message);
     if (mounted && error != null) _showError(error);
   }
 
@@ -328,6 +367,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(syncControllerProvider);
+    final directTargets = state.onlineDevices
+        .where((device) => device.directCapable)
+        .toList(growable: false);
     final themeMode = ref.watch(themeModeProvider);
     final palette = ref.watch(themePaletteProvider);
     final startup = ref.watch(startupProvider);
@@ -373,6 +415,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           imageHeaders: ref.read(syncControllerProvider.notifier).mediaHeaders,
           downloadProgressFor: (id) => state.downloadProgress[id],
           isDownloaded: (id) => state.downloadedAttachments.contains(id),
+          onOpenDirectFile: (file) => ref
+              .read(syncControllerProvider.notifier)
+              .openDirectTransferFile(file),
+          directFilePath: (id) => state.directFilePaths[id],
+          onPreviewDirectFile: (file) => ref
+              .read(syncControllerProvider.notifier)
+              .previewDirectTransferFile(file),
+          currentDeviceId: state.onlineDevices
+              .where((device) => device.current)
+              .firstOrNull
+              ?.id,
           isFavorite: state.isMessageFavorite(message.id),
           onFavorite: () => _favoriteMessage(message),
           onUnfavorite: () => unawaited(_unfavoriteMessage(message)),
@@ -388,7 +441,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             child: Column(
               children: [
                 HomeHeader(
-                  username: state.username ?? '',
+                  username: state.currentDeviceName ?? state.username ?? '',
                   connection: state.connection,
                   onLogout: _logout,
                   onEditAccount: _editAccount,
@@ -449,6 +502,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                           ),
                   ),
                 ),
+                if (directTargets.isNotEmpty)
+                  LanTargetsBar(
+                    devices: directTargets,
+                    selectedId: _selectedDirectDeviceId,
+                    onSelected: _toggleDirectTarget,
+                  ),
                 MessageComposer(
                   controller: _text,
                   focusNode: _inputFocus,

@@ -15,6 +15,8 @@ class DeviceIdentity {
   final String name;
   final String platform;
 
+  static const _customNameKey = 'device_custom_name';
+
   static Future<DeviceIdentity> load() async {
     final preferences = await SharedPreferences.getInstance();
     var id = preferences.getString('device_id');
@@ -26,21 +28,24 @@ class DeviceIdentity {
     final platform = kIsWeb
         ? browser?.platform ?? 'web_unknown'
         : defaultTargetPlatform.name.toLowerCase();
-    final platformLabel = switch (defaultTargetPlatform) {
-      TargetPlatform.macOS => 'macOS',
-      TargetPlatform.windows => 'Windows',
-      TargetPlatform.android => 'Android',
-      TargetPlatform.iOS => 'iOS',
-      _ => kIsWeb ? '网页浏览器' : '桌面设备',
-    };
     final suffix = id.replaceAll('-', '').substring(0, 6).toUpperCase();
+    final customName = preferences.getString(_customNameKey)?.trim();
     return DeviceIdentity(
       id: id,
-      name: kIsWeb
-          ? '${browser?.label ?? '未知网页端'} · $suffix'
-          : '$platformLabel · $suffix',
+      name: customName != null && customName.isNotEmpty
+          ? customName
+          : suffix,
       platform: platform,
     );
+  }
+
+  static Future<DeviceIdentity> updateName(String value) async {
+    final name = value.trim();
+    if (name.isEmpty) throw const FormatException('设备名称不能为空');
+    if (name.length > 100) throw const FormatException('设备名称不能超过 100 个字符');
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString(_customNameKey, name);
+    return load();
   }
 }
 

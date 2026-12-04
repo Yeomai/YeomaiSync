@@ -17,6 +17,8 @@ YeomaiSync 是一个单账号、单共享空间的跨设备同步工具。任意
 - 支持嵌套收藏文件夹和消息收藏；清理消息时保留已收藏记录。
 - 桌面端常驻 Windows 托盘或 macOS 菜单栏，关闭窗口只隐藏。
 - WebSocket 断线重连；移动端后台不保证实时接收，重新打开时补齐。
+- 支持查看所有在线账号设备，并在原生客户端之间通过局域网直接传输文件。
+- 局域网直传字节不经过服务器；成功、失败、取消和超时的尝试会在共享时间线留下元数据记录。
 
 ## 2. 技术架构
 
@@ -36,6 +38,7 @@ Windows / macOS / iOS / Android / Web
 - 客户端：Flutter 3.50.1、Material 3、Riverpod、Dio、`web_socket_channel`。
 - 拉取、上传、删除：HTTPS JSON/Raw 请求。
 - 实时通知：原生 WebSocket，不使用 Socket.IO 或推送服务。
+- 设备发现：原生端使用 Bonjour `_yeomaisync._tcp`，本地服务使用自签名 HTTPS 和证书指纹固定。
 - 服务端：Node.js 24、TypeScript、Fastify、Node 内置 `node:sqlite`。
 - 数据库：单文件 SQLite，启用 WAL 和 5 秒忙等待。
 - 媒体：原始文件存储在服务器磁盘，不经过对象存储。
@@ -79,6 +82,9 @@ messages              消息文字、UUID 和服务端序号
 message_attachments   消息附件关系及显示顺序
 favorite_folders      支持父子嵌套的收藏文件夹
 message_favorites     消息与收藏文件夹的关系
+devices               账号设备稳定 ID、Ed25519 公钥和公钥代次
+direct_transfers      局域网直传尝试、设备、状态和错误
+direct_transfer_files 局域网直传文件元数据和 SHA-256
 ```
 
 删除消息会删除关系记录、上传记录和磁盘原文件，并通过 WebSocket 通知在线客户端。
@@ -106,8 +112,12 @@ message_favorites     消息与收藏文件夹的关系
 | DELETE | `/api/v1/messages/:id/favorite` | 取消消息收藏 |
 | DELETE | `/api/v1/messages/:id` | 全局删除记录 |
 | GET | `/api/v1/files/:attachmentId` | 鉴权下载原文件，支持 Range |
+| PUT | `/api/v1/devices/self` | 登记当前设备直传公钥 |
+| GET | `/api/v1/devices` | 获取账号设备目录和在线状态 |
+| POST | `/api/v1/direct-transfers` | 创建局域网直传尝试记录 |
+| PATCH | `/api/v1/direct-transfers/:transferId` | 更新直传状态 |
 | GET | `/api/v1/health` | 健康检查 |
-| WS | `/ws` | `ready`、`message.created`、`message.deleted` |
+| WS | `/ws` | 消息、设备在线状态和直传状态事件 |
 
 错误响应统一为：
 
@@ -125,6 +135,7 @@ message_favorites     消息与收藏文件夹的关系
 - Web 使用同域 `HttpOnly + Secure + SameSite=Strict` Cookie。
 - 原生端使用 Bearer Token，存入系统提供的应用本地普通存储；不使用 macOS/iOS Keychain、Android Keystore 或 Windows 凭据管理器。
 - 正式原生构建只允许连接 HTTPS，`localhost` 和 `127.0.0.1` 可在开发时使用 HTTP。
+- 局域网直传只接受同一账号、公钥已登记且可信缓存未过期的设备；不会向对端暴露服务器 Bearer Token。
 - 服务端接受任意附件类型；图片在确认安全类型后允许内嵌预览，其他文件一律通过下载方式返回。
 - 登录和全局 API 均有限流；Nginx 应限制公网只开放 80/443/SSH。
 
@@ -144,6 +155,16 @@ message_favorites     消息与收藏文件夹的关系
 - 每条记录可复制文字、下载附件或全局删除。
 - 顶部显示在线、连接中或离线状态。
 
+### 6.3 局域网直传
+
+- 顶部设备按钮展示所有在线账号设备及其局域网状态。
+- 绿色状态表示 Bonjour 已发现、证书指纹匹配且身份探测成功。
+- Windows、macOS、iOS、Android 可向绿色设备发送文件；网页端只显示在线状态，不支持直传。
+- 账号内可信设备全部自动接收。文件使用本地 HTTPS 传输，限制为 4 个文件、单文件 50 MB、单次 200 MB。
+- 接收文件复用现有附件保存路径和命名规则；取消或失败会删除 `.part` 文件。
+- 直传时间线只保存元数据，删除记录或清理消息不会删除任何设备上的实际文件。
+- 服务端离线时，已有信任缓存的设备仍可通过 Bonjour 发现并直传；信任缓存有效期为 30 天。
+
 ### 6.2 离线队列
 
 1. 用户点击发送后，先把输入与附件副本持久化。
@@ -155,7 +176,7 @@ message_favorites     消息与收藏文件夹的关系
 
 原生端使用 SQLite 保存队列元数据，并把附件复制到应用支持目录；Web 使用 IndexedDB 保存元数据和文件字节。
 
-### 6.3 桌面托盘
+### 6.4 桌面托盘
 
 - Windows 和 macOS 使用 `tray_manager`、`window_manager`。
 - 由开机启动触发时始终保持隐藏，包括没有有效登录状态的情况；手动启动始终显示页面。
@@ -384,7 +405,7 @@ Windows 和 macOS Release 产物当前也未做代码签名或 Apple 公证，�
 
 2026-11-28 已完成以下检查：
 
-- 服务端 TypeScript 编译通过，13 项 API/WebSocket/SQLite 集成测试通过。
+- 服务端 TypeScript 编译通过，20 项 API/WebSocket/SQLite 集成测试通过。
 - Flutter 静态分析无问题，模型、主题和浏览器识别测试全部通过。
 - Web、macOS、iOS 三个 release 构建成功。
 - 当前产物大小：macOS zip 约 24 MB，无签名 iOS IPA 约 10 MB，Web 全部资源 gzip 后约 14.3 MB。

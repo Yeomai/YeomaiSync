@@ -30,6 +30,8 @@ YeomaiSync 是一个单账号、单共享空间的跨设备同步工具：
 - 三点菜单中的“关于”通过系统默认浏览器打开公开 GitHub Releases 页面。
 - 支持登录设备管理、浅色/深色模式和青绿/蓝色两套配色。
 - 输入框支持 Cmd/Ctrl+V 直接粘贴文件和图片，不会把文件名重复写入输入框。
+- 支持账号设备在线检测、Bonjour 局域网发现和原生客户端点对点文件直传。
+- 局域网文件字节不经过服务器；共享时间线只同步直传元数据和状态。
 
 当前只服务一个账号和一个共享消息时间线。不要按多租户 SaaS 假设修改数据模型。
 
@@ -61,9 +63,9 @@ main  -> 82eba8d
 最近一次验证结果：
 
 - `flutter analyze`：通过。
-- `flutter test`：16 项通过。
+- `flutter test`：18 项通过。
 - `npm run build`：通过。
-- `npm test`：18 项通过。
+- `npm test`：20 项通过。
 - Web Release 构建：通过。
 - macOS Release 构建：通过，并使用空 entitlements 做 ad-hoc 签名。
 - iOS、Android、Windows：本机没有完成当前版本的完整构建和真机验收。
@@ -94,6 +96,9 @@ messages              客户端 UUID、自增 seq、文字、创建时间
 message_attachments   消息和附件的有序关系
 favorite_folders      支持父子嵌套的收藏文件夹
 message_favorites     消息与收藏文件夹的关系
+devices               账号设备稳定 ID、Ed25519 公钥和代次
+direct_transfers      直传尝试、发送/接收设备、状态和错误
+direct_transfer_files 直传文件元数据和 SHA-256
 ```
 
 附件流程：
@@ -153,6 +158,10 @@ DELETE /api/v1/messages/:id/favorite
 DELETE /api/v1/messages/:id
 DELETE /api/v1/messages
 GET    /api/v1/files/:attachmentId
+PUT    /api/v1/devices/self
+GET    /api/v1/devices
+POST   /api/v1/direct-transfers
+PATCH  /api/v1/direct-transfers/:transferId
 GET    /api/v1/health
 
 WS     /ws
@@ -163,8 +172,11 @@ WebSocket 事件：
 ```text
 ready
 message.created
+message.updated
 message.deleted
 messages.cleared
+devices.snapshot
+devices.changed
 session.revoked
 ```
 
@@ -461,8 +473,8 @@ STATIC_DIR=<服务器 Web 构建目录>
 截至 2026-12-03 的本地快照：
 
 ```text
-Flutter tests: 16 passed
-Server tests: 18 passed
+Flutter tests: 18 passed
+Server tests: 20 passed
 Web release build: passed
 macOS release build: passed
 Web and Node deployed: yes

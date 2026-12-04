@@ -14,23 +14,33 @@ class AccountSettingsDialog extends ConsumerStatefulWidget {
 class _AccountSettingsDialogState extends ConsumerState<AccountSettingsDialog> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _username;
+  late final TextEditingController _deviceName;
   final _currentPassword = TextEditingController();
   final _newPassword = TextEditingController();
   final _confirmPassword = TextEditingController();
   bool _saving = false;
   String? _error;
+  late final String _originalUsername;
+  late final String _originalDeviceName;
+
+  bool get _accountChanged =>
+      _username.text.trim() != _originalUsername ||
+      _newPassword.text.isNotEmpty;
 
   @override
   void initState() {
     super.initState();
-    _username = TextEditingController(
-      text: ref.read(syncControllerProvider).username ?? '',
-    );
+    final state = ref.read(syncControllerProvider);
+    _originalUsername = state.username ?? '';
+    _originalDeviceName = state.currentDeviceName ?? '';
+    _username = TextEditingController(text: _originalUsername);
+    _deviceName = TextEditingController(text: _originalDeviceName);
   }
 
   @override
   void dispose() {
     _username.dispose();
+    _deviceName.dispose();
     _currentPassword.dispose();
     _newPassword.dispose();
     _confirmPassword.dispose();
@@ -43,29 +53,42 @@ class _AccountSettingsDialogState extends ConsumerState<AccountSettingsDialog> {
       _saving = true;
       _error = null;
     });
-    final error = await ref
-        .read(syncControllerProvider.notifier)
-        .updateAccount(
+    final controller = ref.read(syncControllerProvider.notifier);
+    if (_accountChanged) {
+      final error = await controller.updateAccount(
           currentPassword: _currentPassword.text,
           username: _username.text,
           newPassword: _newPassword.text,
         );
-    if (!mounted) return;
-    if (error == null) {
-      Navigator.pop(context, true);
-    } else {
-      setState(() {
-        _saving = false;
-        _error = error;
-      });
+      if (!mounted) return;
+      if (error != null) {
+        setState(() {
+          _saving = false;
+          _error = error;
+        });
+        return;
+      }
     }
+    if (_deviceName.text.trim() != _originalDeviceName) {
+      final error = await controller.updateDeviceName(_deviceName.text);
+      if (!mounted) return;
+      if (error != null) {
+        setState(() {
+          _saving = false;
+          _error = error;
+        });
+        return;
+      }
+    }
+    if (!mounted) return;
+    Navigator.pop(context, true);
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return AlertDialog(
-      title: const Text('修改账号密码'),
+      title: const Text('修改个人信息'),
       content: SizedBox(
         width: 390,
         child: Form(
@@ -75,6 +98,16 @@ class _AccountSettingsDialogState extends ConsumerState<AccountSettingsDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                TextFormField(
+                  controller: _deviceName,
+                  decoration: const InputDecoration(labelText: '修改当前设备名称'),
+                  validator: (value) {
+                    final text = (value ?? '').trim();
+                    if (text.isEmpty) return '请输入设备名称';
+                    return text.length > 100 ? '设备名称不能超过 100 个字符' : null;
+                  },
+                ),
+                const SizedBox(height: 12),
                 TextFormField(
                   controller: _username,
                   decoration: const InputDecoration(labelText: '新用户名'),
@@ -86,8 +119,9 @@ class _AccountSettingsDialogState extends ConsumerState<AccountSettingsDialog> {
                   controller: _currentPassword,
                   obscureText: true,
                   decoration: const InputDecoration(labelText: '当前密码'),
-                  validator: (value) =>
-                      (value ?? '').isEmpty ? '请输入当前密码' : null,
+                  validator: (value) => _accountChanged && (value ?? '').isEmpty
+                      ? '修改用户名或密码时请输入当前密码'
+                      : null,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
@@ -121,7 +155,7 @@ class _AccountSettingsDialogState extends ConsumerState<AccountSettingsDialog> {
                 ],
                 const SizedBox(height: 12),
                 Text(
-                  '更新后，当前设备保持登录，其他设备会被退出登录。',
+                  '设备名称会用于设备列表和局域网发送；修改用户名或密码后，其他设备会被退出登录。',
                   style: TextStyle(
                     color: scheme.onSurfaceVariant,
                     fontSize: 12,

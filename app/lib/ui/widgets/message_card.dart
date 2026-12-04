@@ -8,6 +8,8 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../model/message.dart';
+import '../../model/direct_transfer.dart';
+import '../../platform/local_file_image.dart';
 import '../ui_helpers.dart';
 import 'image_preview_dialog.dart';
 
@@ -22,6 +24,10 @@ class MessageCard extends StatefulWidget {
     required this.imageHeaders,
     required this.downloadProgressFor,
     required this.isDownloaded,
+    this.onOpenDirectFile,
+    this.directFilePath,
+    this.onPreviewDirectFile,
+    this.currentDeviceId,
     this.isFavorite = false,
     this.onFavorite,
     this.onUnfavorite,
@@ -35,6 +41,10 @@ class MessageCard extends StatefulWidget {
   final Map<String, String> imageHeaders;
   final double? Function(String) downloadProgressFor;
   final bool Function(String) isDownloaded;
+  final ValueChanged<DirectTransferFile>? onOpenDirectFile;
+  final String? Function(String)? directFilePath;
+  final Future<Uint8List> Function(DirectTransferFile)? onPreviewDirectFile;
+  final String? currentDeviceId;
   final bool isFavorite;
   final Future<void> Function()? onFavorite;
   final VoidCallback? onUnfavorite;
@@ -173,7 +183,18 @@ class _MessageCardState extends State<MessageCard>
                           semanticLabel: '已收藏',
                         ),
                       ),
-                    if (widget.message.text.isNotEmpty)
+                    if (widget.message.isDirectTransfer &&
+                        widget.message.directTransfer!.text.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8, right: 6),
+                        child: _TextCard(
+                          text: widget.message.directTransfer!.text,
+                          showBorder:
+                              widget.message.directTransfer!.files.isNotEmpty,
+                        ),
+                      )
+                    else if (!widget.message.isDirectTransfer &&
+                        widget.message.text.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 8, right: 6),
                         child: _TextCard(
@@ -181,33 +202,125 @@ class _MessageCardState extends State<MessageCard>
                           showBorder: widget.message.attachments.isNotEmpty,
                         ),
                       ),
-                    ...widget.message.attachments.map(
-                      (attachment) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8, right: 6),
-                        child: _AttachmentCard(
-                          attachment: attachment,
-                          thumbnailUrl: attachment.mime.startsWith('image/')
-                              ? widget.imageUrl(attachment)
-                              : null,
-                          thumbnailHeaders: widget.imageHeaders,
-                          progress: widget.downloadProgressFor(attachment.id),
-                          downloaded: widget.isDownloaded(attachment.id),
-                          onOpen: () => widget.onOpenAttachment(attachment),
-                          onPreview: () => widget.onPreviewImage(attachment),
-                        ),
-                      ),
-                    ),
-                    Row(
-                      children: [
-                        Text(
-                          DateFormat('MM-dd HH:mm')
-                              .format(widget.message.createdAt),
-                          style: TextStyle(
-                            color: scheme.onSurfaceVariant,
-                            fontSize: 11,
+                    ...(widget.message.isDirectTransfer
+                            ? widget.message.directTransfer!.files
+                                  .map(
+                                    (file) => Attachment(
+                                      id: file.id,
+                                      name: file.name,
+                                      mime: file.mime,
+                                      size: file.size,
+                                    ),
+                                  )
+                                  .toList(growable: false)
+                            : widget.message.attachments)
+                        .map(
+                          (attachment) => Padding(
+                            padding: const EdgeInsets.only(bottom: 8, right: 6),
+                            child: _AttachmentCard(
+                              attachment: attachment,
+                              localPath: widget.message.isDirectTransfer
+                                  ? widget.directFilePath?.call(attachment.id)
+                                  : null,
+                              thumbnailUrl:
+                                  !widget.message.isDirectTransfer &&
+                                      attachment.mime.startsWith('image/')
+                                  ? widget.imageUrl(attachment)
+                                  : null,
+                              thumbnailHeaders: widget.imageHeaders,
+                              progress: widget.message.isDirectTransfer
+                                  ? null
+                                  : widget.downloadProgressFor(attachment.id),
+                              downloaded: widget.message.isDirectTransfer
+                                  ? widget.directFilePath?.call(
+                                          attachment.id,
+                                        ) !=
+                                        null
+                                  : widget.isDownloaded(attachment.id),
+                              showAction:
+                                  !widget.message.isDirectTransfer ||
+                                  widget.directFilePath?.call(attachment.id) !=
+                                      null,
+                              onOpen: () {
+                                if (widget.message.isDirectTransfer) {
+                                  final file = widget
+                                      .message
+                                      .directTransfer!
+                                      .files
+                                      .firstWhere(
+                                        (file) => file.id == attachment.id,
+                                      );
+                                  widget.onOpenDirectFile?.call(file);
+                                } else {
+                                  widget.onOpenAttachment(attachment);
+                                }
+                              },
+                              onPreview: () {
+                                if (widget.message.isDirectTransfer) {
+                                  final file = widget
+                                      .message
+                                      .directTransfer!
+                                      .files
+                                      .firstWhere(
+                                        (file) => file.id == attachment.id,
+                                      );
+                                  return widget.onPreviewDirectFile?.call(
+                                        file,
+                                      ) ??
+                                      Future<Uint8List>.value(Uint8List(0));
+                                }
+                                return widget.onPreviewImage(attachment);
+                              },
+                            ),
                           ),
                         ),
-                        const Spacer(),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Text(
+                                DateFormat('MM-dd HH:mm')
+                                    .format(widget.message.createdAt),
+                                style: TextStyle(
+                                  color: scheme.onSurfaceVariant,
+                                  fontSize: 11,
+                                ),
+                              ),
+                              if (widget.message.directTransfer != null) ...[
+                                const SizedBox(width: 10),
+                                Flexible(
+                                  child: _DirectPeerLabel(
+                                    name:
+                                        widget
+                                                .message
+                                                .directTransfer!
+                                                .sender
+                                                .id ==
+                                            widget.currentDeviceId
+                                        ? widget
+                                              .message
+                                              .directTransfer!
+                                              .recipient
+                                              .name
+                                        : widget
+                                              .message
+                                              .directTransfer!
+                                              .sender
+                                              .name,
+                                    peerReceives:
+                                        widget
+                                            .message
+                                            .directTransfer!
+                                            .sender
+                                            .id ==
+                                        widget.currentDeviceId,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
                         Builder(
                           builder: (buttonContext) => IconButton(
                             tooltip: '更多操作',
@@ -258,6 +371,56 @@ class _MessageCardState extends State<MessageCard>
           ),
         ),
       ),
+    );
+  }
+}
+
+String _shortDeviceName(String name) => name.split('·').last.trim();
+
+class _DirectPeerLabel extends StatelessWidget {
+  const _DirectPeerLabel({required this.name, required this.peerReceives});
+
+  final String name;
+  final bool peerReceives;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    const green = Color(0xFF16A36A);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(
+          child: Text(
+            _shortDeviceName(name),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: scheme.onSurfaceVariant,
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+        const SizedBox(width: 4),
+        Container(
+          key: const ValueKey('direct-direction-badge'),
+          padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 0.5),
+          decoration: BoxDecoration(
+            border: Border.all(color: green, width: 0.8),
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Text(
+            peerReceives ? '收' : '发',
+            style: const TextStyle(
+              color: green,
+              fontSize: 9,
+              height: 1.15,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -415,19 +578,23 @@ class _TextCardState extends State<_TextCard> {
 class _AttachmentCard extends StatelessWidget {
   const _AttachmentCard({
     required this.attachment,
+    required this.localPath,
     required this.thumbnailUrl,
     required this.thumbnailHeaders,
     required this.progress,
     required this.downloaded,
+    required this.showAction,
     required this.onOpen,
     required this.onPreview,
   });
 
   final Attachment attachment;
+  final String? localPath;
   final String? thumbnailUrl;
   final Map<String, String> thumbnailHeaders;
   final double? progress;
   final bool downloaded;
+  final bool showAction;
   final VoidCallback onOpen;
   final Future<Uint8List> Function() onPreview;
 
@@ -461,97 +628,90 @@ class _AttachmentCard extends StatelessWidget {
             defaultTargetPlatform == TargetPlatform.windows ||
             defaultTargetPlatform == TargetPlatform.linux);
     final actionLabel = downloaded ? (desktop ? '打开文件所在文件夹' : '查看文件') : '下载原文件';
-    return Stack(
-      children: [
-        Container(
-          padding: const EdgeInsets.fromLTRB(8, 8, 54, 8),
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerLowest,
-            borderRadius: BorderRadius.circular(13),
-            border: Border.all(color: scheme.outlineVariant),
-          ),
-          child: Row(
-            children: [
-              Semantics(
-                button: image && thumbnailUrl != null,
-                label: image && thumbnailUrl != null
-                    ? '预览图片 ${attachment.name}'
-                    : null,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: image && thumbnailUrl != null
-                      ? () => _previewImage(context)
-                      : null,
-                  child: Tooltip(
-                    message: image && thumbnailUrl != null ? '预览图片' : label,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
-                      child: SizedBox.square(
-                        dimension: 54,
-                        child: thumbnailUrl == null
-                            ? ColoredBox(
-                                color: scheme.primaryContainer,
-                                child: Icon(
-                                  icon,
-                                  color: scheme.onPrimaryContainer,
+    final hasThumbnail = localPath != null || thumbnailUrl != null;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 8, 6, 8),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Row(
+        children: [
+          Semantics(
+            button: image && hasThumbnail,
+            label: image && hasThumbnail ? '预览图片 ${attachment.name}' : null,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: image && hasThumbnail
+                  ? () => _previewImage(context)
+                  : null,
+              child: Tooltip(
+                message: image && hasThumbnail ? '预览图片' : label,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: SizedBox.square(
+                    dimension: 54,
+                    child: !hasThumbnail
+                        ? ColoredBox(
+                            color: scheme.primaryContainer,
+                            child: Icon(icon, color: scheme.onPrimaryContainer),
+                          )
+                        : localPath != null
+                        ? localFileImage(localPath!, attachment.name)
+                        : Image.network(
+                            thumbnailUrl!,
+                            headers: thumbnailHeaders,
+                            fit: BoxFit.cover,
+                            cacheWidth: 160,
+                            semanticLabel: attachment.name,
+                            errorBuilder: (context, error, stackTrace) =>
+                                ColoredBox(
+                                  color: scheme.primaryContainer,
+                                  child: Icon(
+                                    Icons.image_outlined,
+                                    color: scheme.onPrimaryContainer,
+                                  ),
                                 ),
-                              )
-                            : Image.network(
-                                thumbnailUrl!,
-                                headers: thumbnailHeaders,
-                                fit: BoxFit.cover,
-                                cacheWidth: 160,
-                                semanticLabel: attachment.name,
-                                errorBuilder: (context, error, stackTrace) =>
-                                    ColoredBox(
-                                      color: scheme.primaryContainer,
-                                      child: Icon(
-                                        Icons.image_outlined,
-                                        color: scheme.onPrimaryContainer,
-                                      ),
-                                    ),
-                              ),
-                      ),
-                    ),
+                          ),
                   ),
                 ),
               ),
-              const SizedBox(width: 11),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      attachment.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    Text(
-                      '$label · ${formatBytes(attachment.size)}',
-                      style: TextStyle(
-                        color: scheme.onSurfaceVariant,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
-        Positioned(
-          right: 2,
-          top: 0,
-          bottom: 0,
-          child: Center(
-            child: IconButton(
+          const SizedBox(width: 11),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  attachment.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                Text(
+                  showAction
+                      ? '$label · ${formatBytes(attachment.size)}'
+                      : '$label · ${formatBytes(attachment.size)} · 未保存在本机',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (showAction)
+            IconButton.filledTonal(
               tooltip: actionLabel,
               onPressed: progress == null ? onOpen : null,
               icon: progress == null
                   ? Icon(
                       downloaded
-                          ? Icons.visibility_outlined
+                          ? Icons.open_in_new_rounded
                           : Icons.download_rounded,
                     )
                   : SizedBox.square(
@@ -561,10 +721,17 @@ class _AttachmentCard extends StatelessWidget {
                         strokeWidth: 2,
                       ),
                     ),
+            )
+          else
+            const Tooltip(
+              message: '文件未保存在本机',
+              child: SizedBox.square(
+                dimension: 40,
+                child: Icon(Icons.cloud_off_outlined, size: 20),
+              ),
             ),
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

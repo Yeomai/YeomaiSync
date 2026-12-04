@@ -160,7 +160,7 @@ class _SearchDialogState extends ConsumerState<SearchDialog> {
   Future<void> _favoriteMessage(Message message) async {
     final error = await ref
         .read(syncControllerProvider.notifier)
-        .favoriteMessage(message.id);
+        .favoriteMessage(message);
     if (mounted && error != null) _showError(error);
   }
 

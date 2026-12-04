@@ -32,6 +32,50 @@ void main() {
     expect(message.attachments.last.name, 'clip.mp4');
   });
 
+  test('parses direct transfer metadata without server attachments', () {
+    final message = Message.fromJson({
+      'id': '0198d94c-2000-7000-8000-000000000020',
+      'seq': 20,
+      'text': '局域网直传',
+      'kind': 'lan_transfer',
+      'createdAt': '2026-12-05T02:00:00.000Z',
+      'attachments': <Object>[],
+      'directTransfer': {
+        'transferId': '0198d94c-2000-7000-8000-000000000020',
+        'status': 'completed',
+        'sender': {
+          'id': '0198d94c-2000-7000-8000-000000000021',
+          'name': 'Mac',
+          'platform': 'macos',
+        },
+        'recipient': {
+          'id': '0198d94c-2000-7000-8000-000000000022',
+          'name': 'Phone',
+          'platform': 'ios',
+        },
+        'files': [
+          {
+            'id': '0198d94c-2000-7000-8000-000000000023',
+            'name': 'report.pdf',
+            'mime': 'application/pdf',
+            'size': 42,
+            'sha256': List.filled(64, 'a').join(),
+          },
+        ],
+        'createdAt': '2026-12-05T02:00:00.000Z',
+        'updatedAt': '2026-12-05T02:01:00.000Z',
+        'completedAt': '2026-12-05T02:01:00.000Z',
+        'errorCode': null,
+        'errorMessage': null,
+      },
+    });
+
+    expect(message.isDirectTransfer, isTrue);
+    expect(message.attachments, isEmpty);
+    expect(message.directTransfer?.files.single.name, 'report.pdf');
+    expect(message.directTransfer?.status.name, 'completed');
+  });
+
   test('parses a paged search response', () {
     final page = MessagePage.fromJson({
       'items': [

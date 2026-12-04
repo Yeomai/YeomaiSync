@@ -159,7 +159,7 @@ class HomeHeader extends StatelessWidget {
               MenuItemButton(
                 leadingIcon: const Icon(Icons.manage_accounts_outlined),
                 onPressed: onEditAccount,
-                child: const Text('修改账号密码'),
+                child: const Text('修改个人信息'),
               ),
               MenuItemButton(
                 leadingIcon: Icon(

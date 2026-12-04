@@ -305,6 +305,7 @@ paths:
   /api/v1/messages/{id}/favorite:
     put:
       summary: Favorite or move a message into a folder
+      description: When attachmentIds is supplied for a completed direct transfer, uploaded files are verified and attached, and the message is converted from lan_transfer to shared.
       security:
         - bearerAuth: []
         - cookieAuth: []
@@ -326,6 +327,13 @@ paths:
                   type: string
                   format: uuid
                   description: Optional internal folder identifier. Clients may omit it to toggle the default favorite.
+                attachmentIds:
+                  type: array
+                  maxItems: 4
+                  description: Direct-transfer file IDs after the corresponding files have been uploaded. Supplying an empty array converts a text-only direct transfer. Omit to keep a direct transfer as metadata-only.
+                  items:
+                    type: string
+                    format: uuid
       responses:
         "200":
           description: Message favorited or moved
@@ -472,6 +480,105 @@ paths:
           description: Partial original file
         "404":
           $ref: "#/components/responses/Error"
+  /api/v1/devices/self:
+    put:
+      summary: Register the current device's direct-transfer identity
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterDevice"
+      responses:
+        "200":
+          description: Device registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegisteredDevice"
+        "400":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+  /api/v1/devices:
+    get:
+      summary: List account devices and online state
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Registered account devices
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/RegisteredDevice"
+        "401":
+          $ref: "#/components/responses/Error"
+  /api/v1/direct-transfers:
+    post:
+      summary: Create a LAN transfer timeline attempt
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateDirectTransfer"
+      responses:
+        "201":
+          description: Direct transfer attempt created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "200":
+          description: Idempotent retry returned the existing attempt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "409":
+          $ref: "#/components/responses/Error"
+  /api/v1/direct-transfers/{transferId}:
+    patch:
+      summary: Update a LAN transfer attempt state
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: transferId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateDirectTransfer"
+      responses:
+        "200":
+          description: Updated direct transfer message
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "409":
+          $ref: "#/components/responses/Error"
 components:
   securitySchemes:
     bearerAuth:
@@ -537,7 +644,7 @@ components:
           minimum: 1
     Message:
       type: object
-      required: [id, seq, text, attachments, createdAt]
+      required: [id, seq, text, attachments, kind, createdAt]
       properties:
         id:
           type: string
@@ -552,9 +659,152 @@ components:
           maxItems: 4
           items:
             $ref: "#/components/schemas/Attachment"
+        kind:
+          type: string
+          enum: [shared, lan_transfer]
+        directTransfer:
+          $ref: "#/components/schemas/DirectTransfer"
         createdAt:
           type: string
           format: date-time
+    RegisteredDevice:
+      type: object
+      required: [id, online, current]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: [string, "null"]
+        platform:
+          type: [string, "null"]
+        online:
+          type: boolean
+        current:
+          type: boolean
+        lastSeenAt:
+          type: [string, "null"]
+          format: date-time
+        publicKey:
+          type: [string, "null"]
+          description: Base64url-encoded 32-byte Ed25519 public key
+        keyGeneration:
+          type: [integer, "null"]
+    RegisterDevice:
+      type: object
+      required: [deviceId, name, platform, publicKey, keyGeneration]
+      properties:
+        deviceId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 200
+        platform:
+          type: string
+          maxLength: 50
+        publicKey:
+          type: string
+        keyGeneration:
+          type: integer
+          minimum: 1
+    DirectTransferFile:
+      type: object
+      required: [id, name, mime, size, sha256]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        mime:
+          type: string
+        size:
+          type: integer
+          minimum: 1
+        sha256:
+          type: string
+    DirectTransfer:
+      type: object
+      required:
+        [transferId, status, sender, recipient, text, files, createdAt, updatedAt]
+      properties:
+        transferId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+            [waiting, transferring, verifying, completed, rejected, canceled, failed, expired]
+        sender:
+          $ref: "#/components/schemas/DirectTransferPeer"
+        recipient:
+          $ref: "#/components/schemas/DirectTransferPeer"
+        text:
+          type: string
+          maxLength: 10000
+        files:
+          type: array
+          maxItems: 4
+          items:
+            $ref: "#/components/schemas/DirectTransferFile"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: [string, "null"]
+          format: date-time
+        errorCode:
+          type: [string, "null"]
+        errorMessage:
+          type: [string, "null"]
+    DirectTransferPeer:
+      type: object
+      required: [id, name, platform]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        platform:
+          type: string
+    CreateDirectTransfer:
+      type: object
+      required: [transferId, recipientDeviceId, status, files]
+      properties:
+        transferId:
+          type: string
+          format: uuid
+        recipientDeviceId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [waiting]
+        text:
+          type: string
+          maxLength: 10000
+        files:
+          type: array
+          maxItems: 4
+          items:
+            $ref: "#/components/schemas/DirectTransferFile"
+    UpdateDirectTransfer:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum:
+            [waiting, transferring, verifying, completed, rejected, canceled, failed, expired]
+        errorCode:
+          type: [string, "null"]
+        errorMessage:
+          type: [string, "null"]
     MessagePage:
       type: object
       required: [items, hasMore]
