@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../model/device_presence.dart';
 import '../model/message.dart';
 import '../model/picked_file.dart';
 import '../model/pending_message.dart';
@@ -40,7 +41,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   late final FocusNode _inputFocus;
   bool _picking = false;
   bool _pasting = false;
-  String? _selectedDirectDeviceId;
+  bool _sendingDirect = false;
+  List<String> _selectedDirectDeviceIds = [];
 
   @override
   void initState() {
@@ -188,25 +190,58 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   }
 
   Future<void> _send() async {
+    if (_sendingDirect) return;
     final state = ref.read(syncControllerProvider);
     final directTargets = state.onlineDevices
         .where((device) => device.directCapable)
         .toList(growable: false);
-    final selected = directTargets
-        .where((device) => device.id == _selectedDirectDeviceId)
-        .firstOrNull;
-    if (selected != null) {
-      final error = await ref
-          .read(syncControllerProvider.notifier)
-          .sendDirectTransfer(selected, List.of(_selectedFiles), _text.text);
-      if (error == null && mounted) {
+    final selected = <DevicePresence>[];
+    for (final id in _selectedDirectDeviceIds) {
+      final device = directTargets
+          .where((candidate) => candidate.id == id)
+          .firstOrNull;
+      if (device != null) selected.add(device);
+    }
+    if (_selectedDirectDeviceIds.isNotEmpty && selected.isEmpty) {
+      setState(_selectedDirectDeviceIds.clear);
+      _showError('选中的局域网设备已离线');
+      return;
+    }
+    if (selected.isNotEmpty) {
+      final text = _text.text;
+      final files = List<PickedFile>.of(_selectedFiles);
+      final failedIds = <String>[];
+      final failures = <String>[];
+      setState(() => _sendingDirect = true);
+      try {
+        for (final target in selected) {
+          final error = await ref
+              .read(syncControllerProvider.notifier)
+              .sendDirectTransfer(target, files, text);
+          if (error != null) {
+            failedIds.add(target.id);
+            failures.add('${_displayDeviceName(target)}：$error');
+          }
+        }
+      } finally {
+        if (mounted) setState(() => _sendingDirect = false);
+      }
+      if (!mounted) return;
+      final successCount = selected.length - failedIds.length;
+      if (failedIds.isEmpty) {
         _text.clear();
         setState(() {
           _selectedFiles.clear();
-          _selectedDirectDeviceId = null;
+          _selectedDirectDeviceIds.clear();
         });
-      } else if (error != null && mounted) {
-        _showError(error);
+      } else {
+        setState(() => _selectedDirectDeviceIds = failedIds);
+        _showError(
+          successCount == 0
+              ? '发送失败：${failures.join('；')}'
+              : '已发送 $successCount 台，失败 ${failedIds.length} 台：'
+                    '${failures.join('；')}。失败设备已保留选中',
+        );
       }
       return;
     }
@@ -221,11 +256,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   void _toggleDirectTarget(String deviceId) {
     setState(() {
-      _selectedDirectDeviceId = _selectedDirectDeviceId == deviceId
-          ? null
-          : deviceId;
+      if (_selectedDirectDeviceIds.contains(deviceId)) {
+        _selectedDirectDeviceIds.remove(deviceId);
+      } else {
+        _selectedDirectDeviceIds.add(deviceId);
+      }
     });
   }
+
+  String _displayDeviceName(DevicePresence device) =>
+      (device.name ?? '附近设备').split('·').last.trim();
 
   Future<void> _logout() async {
     final pending = ref.read(syncControllerProvider).pending;
@@ -422,10 +462,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           onPreviewDirectFile: (file) => ref
               .read(syncControllerProvider.notifier)
               .previewDirectTransferFile(file),
-          currentDeviceId: state.onlineDevices
-              .where((device) => device.current)
-              .firstOrNull
-              ?.id,
           isFavorite: state.isMessageFavorite(message.id),
           onFavorite: () => _favoriteMessage(message),
           onUnfavorite: () => unawaited(_unfavoriteMessage(message)),
@@ -505,7 +541,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 if (directTargets.isNotEmpty)
                   LanTargetsBar(
                     devices: directTargets,
-                    selectedId: _selectedDirectDeviceId,
+                    selectedIds: _selectedDirectDeviceIds.toSet(),
                     onSelected: _toggleDirectTarget,
                   ),
                 MessageComposer(
@@ -513,6 +549,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   focusNode: _inputFocus,
                   files: _selectedFiles,
                   picking: _picking || _pasting,
+                  sending: _sendingDirect,
                   online: state.online,
                   onPickFiles: _chooseFiles,
                   onRemoveFile: (file) =>

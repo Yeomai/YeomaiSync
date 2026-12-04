@@ -6,12 +6,12 @@ class LanTargetsBar extends StatelessWidget {
   const LanTargetsBar({
     super.key,
     required this.devices,
-    required this.selectedId,
+    required this.selectedIds,
     required this.onSelected,
   });
 
   final List<DevicePresence> devices;
-  final String? selectedId;
+  final Set<String> selectedIds;
   final ValueChanged<String> onSelected;
 
   @override
@@ -31,7 +31,7 @@ class LanTargetsBar extends StatelessWidget {
                     padding: const EdgeInsets.only(right: 5),
                     child: _LanTarget(
                       device: device,
-                      selected: selectedId == device.id,
+                      selected: selectedIds.contains(device.id),
                       onTap: () => onSelected(device.id),
                     ),
                   ),

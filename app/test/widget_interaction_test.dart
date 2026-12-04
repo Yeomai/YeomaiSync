@@ -2,12 +2,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:yeomai_sync/model/device_presence.dart';
 import 'package:yeomai_sync/model/direct_transfer.dart';
 import 'package:yeomai_sync/model/message.dart';
 import 'package:yeomai_sync/platform/external_links.dart';
 import 'package:yeomai_sync/sync/sync_controller.dart';
 import 'package:yeomai_sync/ui/theme.dart';
 import 'package:yeomai_sync/ui/widgets/home_header.dart';
+import 'package:yeomai_sync/ui/widgets/lan_targets_bar.dart';
 import 'package:yeomai_sync/ui/widgets/message_card.dart';
 import 'package:yeomai_sync/ui/widgets/composer.dart';
 
@@ -91,6 +93,65 @@ void main() {
     expect(find.text('取消收藏'), findsOneWidget);
     expect(find.text('复制'), findsNothing);
     expect(find.text('全选'), findsNothing);
+  });
+
+  testWidgets('LAN target bar supports selecting multiple devices', (
+    tester,
+  ) async {
+    final selected = <String>{};
+    final devices = [
+      const DevicePresence(
+        id: 'mac',
+        name: '家Mac',
+        platform: 'macos',
+        online: true,
+        current: false,
+        lastSeenAt: null,
+        publicKey: 'key',
+        keyGeneration: 1,
+        localNetwork: LocalNetworkState.available,
+        host: '192.0.2.1',
+        port: 47821,
+      ),
+      const DevicePresence(
+        id: 'phone',
+        name: '苹果手机',
+        platform: 'ios',
+        online: true,
+        current: false,
+        lastSeenAt: null,
+        publicKey: 'key',
+        keyGeneration: 1,
+        localNetwork: LocalNetworkState.available,
+        host: '192.0.2.2',
+        port: 47821,
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => LanTargetsBar(
+              devices: devices,
+              selectedIds: selected,
+              onSelected: (id) {
+                setState(() {
+                  if (!selected.add(id)) selected.remove(id);
+                });
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('家Mac'));
+    await tester.tap(find.text('苹果手机'));
+    await tester.pumpAndSettle();
+
+    expect(selected, {'mac', 'phone'});
+    expect(find.byIcon(Icons.check_rounded), findsNWidgets(2));
   });
 
   testWidgets('attachment action remains visible on a narrow mobile width', (
@@ -198,7 +259,6 @@ void main() {
             onOpenDirectFile: (_) => opened += 1,
             directFilePath: (_) => '/tmp/photo.png',
             onPreviewDirectFile: (_) async => Uint8List(0),
-            currentDeviceId: 'phone',
           ),
         ),
       ),
@@ -206,7 +266,9 @@ void main() {
 
     expect(find.byTooltip('查看文件'), findsOneWidget);
     expect(find.text('家Mac'), findsOneWidget);
+    expect(find.text('苹果手机'), findsOneWidget);
     expect(find.text('发'), findsOneWidget);
+    expect(find.text('收'), findsOneWidget);
     await tester.tap(find.byTooltip('查看文件'));
     expect(opened, 1);
   });
@@ -263,7 +325,6 @@ void main() {
                 imageHeaders: const {},
                 downloadProgressFor: (_) => null,
                 isDownloaded: (_) => false,
-                currentDeviceId: 'mac',
               ),
               MessageCard(
                 message: Message(
@@ -313,6 +374,7 @@ void main() {
             focusNode: focusNode,
             files: const [],
             picking: false,
+            sending: false,
             online: true,
             onPickFiles: () {},
             onRemoveFile: (_) {},

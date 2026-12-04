@@ -27,7 +27,6 @@ class MessageCard extends StatefulWidget {
     this.onOpenDirectFile,
     this.directFilePath,
     this.onPreviewDirectFile,
-    this.currentDeviceId,
     this.isFavorite = false,
     this.onFavorite,
     this.onUnfavorite,
@@ -44,7 +43,6 @@ class MessageCard extends StatefulWidget {
   final ValueChanged<DirectTransferFile>? onOpenDirectFile;
   final String? Function(String)? directFilePath;
   final Future<Uint8List> Function(DirectTransferFile)? onPreviewDirectFile;
-  final String? currentDeviceId;
   final bool isFavorite;
   final Future<void> Function()? onFavorite;
   final VoidCallback? onUnfavorite;
@@ -290,31 +288,17 @@ class _MessageCardState extends State<MessageCard>
                               if (widget.message.directTransfer != null) ...[
                                 const SizedBox(width: 10),
                                 Flexible(
-                                  child: _DirectPeerLabel(
-                                    name:
-                                        widget
-                                                .message
-                                                .directTransfer!
-                                                .sender
-                                                .id ==
-                                            widget.currentDeviceId
-                                        ? widget
-                                              .message
-                                              .directTransfer!
-                                              .recipient
-                                              .name
-                                        : widget
-                                              .message
-                                              .directTransfer!
-                                              .sender
-                                              .name,
-                                    peerReceives:
-                                        widget
-                                            .message
-                                            .directTransfer!
-                                            .sender
-                                            .id ==
-                                        widget.currentDeviceId,
+                                  child: _DirectTransferRoute(
+                                    senderName: widget
+                                        .message
+                                        .directTransfer!
+                                        .sender
+                                        .name,
+                                    recipientName: widget
+                                        .message
+                                        .directTransfer!
+                                        .recipient
+                                        .name,
                                   ),
                                 ),
                               ],
@@ -377,11 +361,37 @@ class _MessageCardState extends State<MessageCard>
 
 String _shortDeviceName(String name) => name.split('·').last.trim();
 
-class _DirectPeerLabel extends StatelessWidget {
-  const _DirectPeerLabel({required this.name, required this.peerReceives});
+class _DirectTransferRoute extends StatelessWidget {
+  const _DirectTransferRoute({
+    required this.senderName,
+    required this.recipientName,
+  });
+
+  final String senderName;
+  final String recipientName;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(
+          child: _DirectDeviceRole(name: senderName, role: '发'),
+        ),
+        const SizedBox(width: 6),
+        Flexible(
+          child: _DirectDeviceRole(name: recipientName, role: '收'),
+        ),
+      ],
+    );
+  }
+}
+
+class _DirectDeviceRole extends StatelessWidget {
+  const _DirectDeviceRole({required this.name, required this.role});
 
   final String name;
-  final bool peerReceives;
+  final String role;
 
   @override
   Widget build(BuildContext context) {
@@ -402,16 +412,16 @@ class _DirectPeerLabel extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(width: 4),
+        const SizedBox(width: 1),
         Container(
-          key: const ValueKey('direct-direction-badge'),
+          key: ValueKey('direct-direction-badge-$role'),
           padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 0.5),
           decoration: BoxDecoration(
             border: Border.all(color: green, width: 0.8),
             borderRadius: BorderRadius.circular(4),
           ),
           child: Text(
-            peerReceives ? '收' : '发',
+            role,
             style: const TextStyle(
               color: green,
               fontSize: 9,
