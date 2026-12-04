@@ -1,6 +1,9 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
+import '../model/favorites.dart';
+import '../model/device_presence.dart';
+import '../model/direct_transfer.dart';
 import '../model/message.dart';
 import '../model/login_session.dart';
 import '../model/pending_message.dart';
@@ -147,6 +150,23 @@ class ApiClient {
     }
   }
 
+  Future<void> updateCurrentDeviceMetadata() async {
+    final device = await DeviceIdentity.load();
+    try {
+      await _dio.get<void>(
+        '/api/v1/auth/session',
+        queryParameters: {
+          'deviceId': device.id,
+          'deviceName': device.name,
+          'platform': device.platform,
+        },
+        options: Options(headers: _authHeaders()),
+      );
+    } on DioException catch (error) {
+      _setException(error);
+    }
+  }
+
   Future<void> updateAccount({
     required String currentPassword,
     required String username,
@@ -213,6 +233,98 @@ class ApiClient {
     }
   }
 
+  Future<void> registerDevice({
+    required String publicKey,
+    required int keyGeneration,
+  }) async {
+    final device = await DeviceIdentity.load();
+    try {
+      await _dio.put<void>(
+        '/api/v1/devices/self',
+        data: {
+          'deviceId': device.id,
+          'name': device.name,
+          'platform': device.platform,
+          'publicKey': publicKey,
+          'keyGeneration': keyGeneration,
+        },
+        options: Options(headers: _authHeaders()),
+      );
+    } on DioException catch (error) {
+      _setException(error);
+    }
+  }
+
+  Future<List<DevicePresence>> devices() async {
+    try {
+      final response = await _dio.get<Map<String, dynamic>>(
+        '/api/v1/devices',
+        options: Options(headers: _authHeaders()),
+      );
+      return (response.data?['items'] as List<dynamic>)
+          .map((item) => DevicePresence.fromJson(item as Map<String, dynamic>))
+          .toList(growable: false);
+    } on DioException catch (error) {
+      _setException(error);
+    }
+  }
+
+  Future<Message> createDirectTransfer({
+    required String transferId,
+    required String recipientDeviceId,
+    required String text,
+    required List<DirectTransferFile> files,
+  }) async {
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        '/api/v1/direct-transfers',
+        data: {
+          'transferId': transferId,
+          'recipientDeviceId': recipientDeviceId,
+          'status': 'waiting',
+          'text': text,
+          'files': files
+              .map(
+                (file) => {
+                  'id': file.id,
+                  'name': file.name,
+                  'mime': file.mime,
+                  'size': file.size,
+                  'sha256': file.sha256,
+                },
+              )
+              .toList(growable: false),
+        },
+        options: Options(headers: _authHeaders()),
+      );
+      return Message.fromJson(response.data!);
+    } on DioException catch (error) {
+      _setException(error);
+    }
+  }
+
+  Future<Message> updateDirectTransfer(
+    String transferId,
+    DirectTransferStatus status, {
+    String? errorCode,
+    String? errorMessage,
+  }) async {
+    try {
+      final response = await _dio.patch<Map<String, dynamic>>(
+        '/api/v1/direct-transfers/$transferId',
+        data: {
+          'status': status.name,
+          'errorCode': ?errorCode,
+          'errorMessage': ?errorMessage,
+        },
+        options: Options(headers: _authHeaders()),
+      );
+      return Message.fromJson(response.data!);
+    } on DioException catch (error) {
+      _setException(error);
+    }
+  }
+
   Future<void> forgetSession() async {
     token = null;
     username = null;
@@ -248,6 +360,44 @@ class ApiClient {
         options: Options(headers: _authHeaders()),
       );
       return MessagePage.fromJson(response.data!);
+    } on DioException catch (error) {
+      _setException(error);
+    }
+  }
+
+  Future<FavoritesSnapshot> favorites() async {
+    try {
+      final response = await _dio.get<Map<String, dynamic>>(
+        '/api/v1/favorites',
+        options: Options(headers: _authHeaders()),
+      );
+      return FavoritesSnapshot.fromJson(response.data!);
+    } on DioException catch (error) {
+      _setException(error);
+    }
+  }
+
+  Future<void> favoriteMessage(
+    String messageId, {
+    List<String>? attachmentIds,
+  }) async {
+    try {
+      await _dio.put<void>(
+        '/api/v1/messages/$messageId/favorite',
+        data: {'attachmentIds': ?attachmentIds},
+        options: Options(headers: _authHeaders()),
+      );
+    } on DioException catch (error) {
+      _setException(error);
+    }
+  }
+
+  Future<void> removeMessageFavorite(String messageId) async {
+    try {
+      await _dio.delete<void>(
+        '/api/v1/messages/$messageId/favorite',
+        options: Options(headers: _authHeaders()),
+      );
     } on DioException catch (error) {
       _setException(error);
     }

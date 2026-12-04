@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 
 import '../../model/picked_file.dart';
 import '../ui_helpers.dart';
@@ -10,6 +11,7 @@ class MessageComposer extends StatelessWidget {
     required this.focusNode,
     required this.files,
     required this.picking,
+    required this.sending,
     required this.online,
     required this.onPickFiles,
     required this.onRemoveFile,
@@ -20,6 +22,7 @@ class MessageComposer extends StatelessWidget {
   final FocusNode focusNode;
   final List<PickedFile> files;
   final bool picking;
+  final bool sending;
   final bool online;
   final VoidCallback onPickFiles;
   final ValueChanged<PickedFile> onRemoveFile;
@@ -28,6 +31,25 @@ class MessageComposer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    void insertNewline() {
+      final value = controller.value;
+      final selection = value.selection;
+      if (!selection.isValid) {
+        controller.text = '${controller.text}\n';
+        return;
+      }
+      final text = value.text.replaceRange(
+        selection.start,
+        selection.end,
+        '\n',
+      );
+      controller.value = value.copyWith(
+        text: text,
+        selection: TextSelection.collapsed(offset: selection.start + 1),
+        composing: TextRange.empty,
+      );
+    }
+
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
       color: Theme.of(context).scaffoldBackgroundColor,
@@ -76,7 +98,7 @@ class MessageComposer extends StatelessWidget {
               children: [
                 IconButton(
                   tooltip: '选择文件',
-                  onPressed: picking ? null : onPickFiles,
+                  onPressed: picking || sending ? null : onPickFiles,
                   icon: picking
                       ? const SizedBox.square(
                           dimension: 20,
@@ -85,28 +107,52 @@ class MessageComposer extends StatelessWidget {
                       : const Icon(Icons.attach_file_rounded),
                 ),
                 Expanded(
-                  child: TextField(
-                    controller: controller,
-                    focusNode: focusNode,
-                    minLines: 1,
-                    maxLines: 6,
-                    keyboardType: TextInputType.multiline,
-                    textInputAction: TextInputAction.newline,
-                    decoration: const InputDecoration(
-                      hintText: '输入文字，或粘贴文件 / 图片',
-                      filled: false,
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      contentPadding: EdgeInsets.symmetric(vertical: 12),
+                  child: CallbackShortcuts(
+                    bindings: {
+                      const SingleActivator(LogicalKeyboardKey.enter): onSend,
+                      const SingleActivator(LogicalKeyboardKey.numpadEnter):
+                          onSend,
+                      const SingleActivator(
+                        LogicalKeyboardKey.enter,
+                        shift: true,
+                      ): insertNewline,
+                      const SingleActivator(
+                        LogicalKeyboardKey.numpadEnter,
+                        shift: true,
+                      ): insertNewline,
+                    },
+                    child: TextField(
+                      controller: controller,
+                      focusNode: focusNode,
+                      enabled: !sending,
+                      minLines: 1,
+                      maxLines: 6,
+                      keyboardType: TextInputType.multiline,
+                      textInputAction: TextInputAction.newline,
+                      decoration: const InputDecoration(
+                        hintText: '输入文字，或粘贴文件 / 图片',
+                        filled: false,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        contentPadding: EdgeInsets.symmetric(vertical: 12),
+                      ),
                     ),
                   ),
                 ),
                 const SizedBox(width: 4),
                 IconButton.filled(
                   tooltip: online ? '发送' : '离线发送，联网后自动同步',
-                  onPressed: onSend,
-                  icon: const Icon(Icons.arrow_upward_rounded),
+                  onPressed: sending ? null : onSend,
+                  icon: sending
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.arrow_upward_rounded),
                 ),
               ],
             ),

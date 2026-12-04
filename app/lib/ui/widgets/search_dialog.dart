@@ -157,6 +157,28 @@ class _SearchDialogState extends ConsumerState<SearchDialog> {
   String _messageFor(Object error) =>
       error is ApiException ? error.message : '搜索失败，请稍后重试';
 
+  Future<void> _favoriteMessage(Message message) async {
+    final error = await ref
+        .read(syncControllerProvider.notifier)
+        .favoriteMessage(message);
+    if (mounted && error != null) _showError(error);
+  }
+
+  Future<void> _unfavoriteMessage(Message message) async {
+    final error = await ref
+        .read(syncControllerProvider.notifier)
+        .removeMessageFavorite(message.id);
+    if (mounted && error != null) _showError(error);
+  }
+
+  void _showError(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(message, textAlign: TextAlign.center)),
+      );
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(syncControllerProvider);
@@ -283,6 +305,10 @@ class _SearchDialogState extends ConsumerState<SearchDialog> {
                                 state.downloadProgress[id],
                             isDownloaded: (id) =>
                                 state.downloadedAttachments.contains(id),
+                            isFavorite: state.isMessageFavorite(message.id),
+                            onFavorite: () => _favoriteMessage(message),
+                            onUnfavorite: () =>
+                                unawaited(_unfavoriteMessage(message)),
                           );
                         },
                       ),

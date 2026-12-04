@@ -1,3 +1,5 @@
+import 'direct_transfer.dart';
+
 class Attachment {
   const Attachment({
     required this.id,
@@ -27,6 +29,8 @@ class Message {
     required this.seq,
     required this.text,
     required this.attachments,
+    this.kind = MessageKind.shared,
+    this.directTransfer,
     required this.createdAt,
   });
 
@@ -34,7 +38,12 @@ class Message {
   final int seq;
   final String text;
   final List<Attachment> attachments;
+  final MessageKind kind;
+  final DirectTransfer? directTransfer;
   final DateTime createdAt;
+
+  bool get isDirectTransfer =>
+      kind == MessageKind.lanTransfer && directTransfer != null;
 
   factory Message.fromJson(Map<String, dynamic> json) {
     return Message(
@@ -44,10 +53,20 @@ class Message {
       attachments: (json['attachments'] as List<dynamic>)
           .map((item) => Attachment.fromJson(item as Map<String, dynamic>))
           .toList(growable: false),
+      kind: json['kind'] == 'lan_transfer'
+          ? MessageKind.lanTransfer
+          : MessageKind.shared,
+      directTransfer: json['directTransfer'] is Map<String, dynamic>
+          ? DirectTransfer.fromJson(
+              json['directTransfer'] as Map<String, dynamic>,
+            )
+          : null,
       createdAt: DateTime.parse(json['createdAt'] as String).toLocal(),
     );
   }
 }
+
+enum MessageKind { shared, lanTransfer }
 
 class MessagePage {
   const MessagePage({required this.items, required this.hasMore});
@@ -64,4 +83,3 @@ class MessagePage {
     );
   }
 }
-

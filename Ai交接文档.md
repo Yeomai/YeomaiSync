@@ -1,14 +1,17 @@
 # YeomaiSync AI 交接文档
 
-> 交接日期：2026-12-01  
-> 当前分支：`1.0.3`  
-> 应用版本：`1.0.3+4`  
+> 交接日期：2026-12-03
+> 当前分支：`1.0.4`
+> 应用版本：`1.0.5+5`
+> 当前 HEAD：`82eba8d`（`1.0.3` 双父合并到 `main`）
 
-本文是给下一位 AI 开发者的交接说明。项目功能、数据模型和部署步骤以
-[Readme.md](Readme.md) 为主，本文件重点说明当前真实状态、代码职责和容易踩坑的位置。
+本文是给下一位 AI 开发者的公开交接说明。项目功能、数据模型和运维步骤以
+[Readme.md](Readme.md) 为主，本文件重点说明当前真实代码状态、职责划分和容易
+踩坑的位置。
 
-本文不包含真实服务器地址、SSH 密钥、生产账号或当前部署凭据。实际测试环境信息由
-项目维护者通过不进入 Git 的《内部开发测试文档.md》单独交接。
+本文只包含占位域名和公开配置。真实服务器地址、SSH 私钥、部署路径、生产账号和
+线上实时状态由维护者通过不进入 Git 的《内部开发测试文档.md》单独交接。该文件
+必须继续保留在 `.gitignore` 中。
 
 ## 1. 项目现状
 
@@ -19,48 +22,68 @@ YeomaiSync 是一个单账号、单共享空间的跨设备同步工具：
 - 在线同步使用原生 WebSocket，不使用 Socket.IO、APNs 或 FCM。
 - 支持文字、任意类型文件、图片、视频附件；产品不包含内嵌视频播放器。
 - 图片可预览，其它附件只显示文件卡并下载原文件。
-- 支持离线待发送、自动重试、历史分页、全局搜索、文字选择复制、全局删除、登录设备管理。
-- macOS/Windows 下载文件进入系统“下载”目录；移动端使用临时目录。
-- 支持浅色/深色模式和青绿/蓝色两套配色，默认“浅色 + 蓝色”。
-- 输入框支持 Cmd/Ctrl+V 直接粘贴文件和图片；粘贴文件时不会把文件名写入输入框。
+- 支持离线待发送、自动重试、历史分页和全局删除。
+- 支持按消息文字或附件文件名搜索，结果可以继续分页加载。
+- 支持从消息卡三点菜单收藏或取消收藏，并用星标标记已收藏消息。
+- 删除消息会级联删除收藏；“清理所有消息”会保留收藏消息及其附件。
+- 消息卡片文字支持鼠标拖选和系统快捷键复制，同时保留一键复制按钮。
+- 三点菜单中的“关于”通过系统默认浏览器打开公开 GitHub Releases 页面。
+- 支持登录设备管理、浅色/深色模式和青绿/蓝色两套配色。
+- 输入框支持 Cmd/Ctrl+V 直接粘贴文件和图片，不会把文件名重复写入输入框。
+- 支持账号设备在线检测、Bonjour 局域网发现和原生客户端点对点文件直传。
+- 局域网文件字节不经过服务器；共享时间线只同步直传元数据和状态。
 
 当前只服务一个账号和一个共享消息时间线。不要按多租户 SaaS 假设修改数据模型。
 
 ## 2. 当前 Git 与验证状态
 
-本地分支：
+当前分支关系：
 
 ```text
-1.0.1  -> origin/1.0.1
-1.0.2  -> origin/1.0.2
-1.0.3  -> origin/1.0.3
-main   -> origin/main
+1.0.1
+1.0.2
+1.0.3 -> 7c371cf
+main  -> 82eba8d
+1.0.4 -> 82eba8d（当前分支）
 ```
 
-`1.0.3` 是当前开发分支。`main` 目前只合并到 `1.0.2`，不要把 `main` 当成
-`1.0.3` 的等价分支。
+`1.0.3` 已通过 `git merge --no-ff` 合入 `main`，合并提交
+`82eba8d` 保留了两个父提交。`1.0.4` 从合并后的 `main` 创建。
 
-编写本文件前，代码区干净；本次新增内容只有本交接文档。最近一次验证结果：
+当前 `app/pubspec.yaml` 为 `1.0.5+5`。后续发布前由维护者决定是否继续更新
+构建号，不要自行修改版本策略。
+
+用户的持续部署约定：
+
+- 每次完成 Web 或 macOS 客户端构建后，更新对应发布目标。
+- macOS 构建后使用空 entitlements 做 ad-hoc 签名并重启本机应用。
+- 服务端代码有改动时，一并上传 `server/dist` 并重启唯一 Node 进程。
+- 没有代码改动时，不为“部署”而重复重启线上服务。
+
+最近一次验证结果：
 
 - `flutter analyze`：通过。
-- `flutter test`：15 项通过。
+- `flutter test`：18 项通过。
 - `npm run build`：通过。
-- `npm test`：17 项通过。
+- `npm test`：20 项通过。
 - Web Release 构建：通过。
 - macOS Release 构建：通过，并使用空 entitlements 做 ad-hoc 签名。
-- iOS、Android、Windows：本机没有完成当前版本的完整构建/真机验证。
+- iOS、Android、Windows：本机没有完成当前版本的完整构建和真机验收。
+
+新增客户端测试位于 `app/test/widget_interaction_test.dart`，覆盖 Releases
+地址、关于菜单回调和消息卡文字选择区域。
 
 ## 3. 服务端架构
 
 ### 3.1 关键文件
 
 ```text
-server/src/server.ts       Fastify 路由、上传、消息、Range、WebSocket
+server/src/server.ts       Fastify 路由、上传、消息、搜索、Range、WebSocket
 server/src/auth.ts         密码哈希、会话建立/撤销、Cookie 和 Token
 server/src/db.ts           SQLite 表结构与迁移
 server/src/config.ts       环境变量和运行配置
 server/src/account-cli.ts  初始化或重置唯一账号
-server/test/server.test.ts API、上传、限流、幂等、WebSocket 集成测试
+server/test/server.test.ts API、上传、限流、幂等、搜索和 WebSocket 集成测试
 ```
 
 ### 3.2 数据模型
@@ -71,13 +94,18 @@ sessions              SHA-256 Token 哈希、过期时间、设备信息
 uploads               原文件元数据、MIME、状态、SHA-256
 messages              客户端 UUID、自增 seq、文字、创建时间
 message_attachments   消息和附件的有序关系
+favorite_folders      支持父子嵌套的收藏文件夹
+message_favorites     消息与收藏文件夹的关系
+devices               账号设备稳定 ID、Ed25519 公钥和代次
+direct_transfers      直传尝试、发送/接收设备、状态和错误
+direct_transfer_files 直传文件元数据和 SHA-256
 ```
 
 附件流程：
 
 1. 客户端生成消息 UUID 和附件 UUID。
-2. `PUT /api/v1/uploads/:uploadId` 流式接收附件到 `data/tmp`。
-3. 文件校验完成后移入 `data/media`，数据库记录为 `pending`。
+2. `PUT /api/v1/uploads/:uploadId` 流式接收附件到临时目录。
+3. 文件校验完成后移入媒体目录，数据库记录为 `pending`。
 4. `POST /api/v1/messages` 在一个数据库事务中创建消息并绑定附件。
 5. 成功后附件状态变为 `attached`；消息通过 WebSocket 广播。
 
@@ -89,17 +117,20 @@ message_attachments   消息和附件的有序关系
   `409 idempotency_conflict`。
 - Range 支持 `bytes=a-b`、`bytes=a-`、`bytes=-N`。
 - 无效 Range 返回 416、`Content-Range` 和空正文。
-- `TRUST_PROXY=1` 只信任本机回环 Nginx。
-- Nginx 模板使用 `$remote_addr` 覆盖 `X-Forwarded-For`，防止伪造 IP 绕过登录限流。
+- `TRUST_PROXY=1` 只应信任本机回环 Nginx。
+- Nginx 模板必须使用 `$remote_addr` 覆盖 `X-Forwarded-For`，防止伪造 IP
+  绕过登录限流。
 - 默认限制：单文件 50 MB、单消息附件 200 MB、登录 5 次/分钟。
+- 搜索关键词限制为 100 个字符，并拒绝空值和重复 `q` 参数。
 
-部署服务端时，必须同时确认以下内容：
+部署服务端时必须同时确认：
 
-1. `server/dist/server.js`
-2. 线上 Nginx 的 `X-Forwarded-For $remote_addr`
+1. 上传的是本机构建的 `server/dist`，服务器只接收构建产物。
+2. 重启唯一的 Node 项目进程。
+3. 检查健康接口和线上构建哈希。
+4. 确认线上 Nginx 的 `X-Forwarded-For` 配置正确。
 
-如果维护者已有测试环境，以内部交接文档中的实时部署状态为准，然后重启唯一的
-Node 项目进程。
+线上实时状态可能变化，以维护者提供的内部文档为准。
 
 ### 3.4 主要接口
 
@@ -118,9 +149,19 @@ GET    /api/v1/messages?limit=30
 GET    /api/v1/messages?before=<seq>
 GET    /api/v1/messages?after=<seq>
 GET    /api/v1/messages?q=<text>
+GET    /api/v1/favorites
+POST   /api/v1/favorite-folders
+PUT    /api/v1/favorite-folders/:folderId
+DELETE /api/v1/favorite-folders/:folderId
+PUT    /api/v1/messages/:id/favorite
+DELETE /api/v1/messages/:id/favorite
 DELETE /api/v1/messages/:id
 DELETE /api/v1/messages
 GET    /api/v1/files/:attachmentId
+PUT    /api/v1/devices/self
+GET    /api/v1/devices
+POST   /api/v1/direct-transfers
+PATCH  /api/v1/direct-transfers/:transferId
 GET    /api/v1/health
 
 WS     /ws
@@ -131,10 +172,24 @@ WebSocket 事件：
 ```text
 ready
 message.created
+message.updated
 message.deleted
 messages.cleared
+devices.snapshot
+devices.changed
 session.revoked
 ```
+
+### 3.5 搜索实现
+
+`GET /api/v1/messages?q=<text>` 同时匹配：
+
+- `messages.text`
+- 已附加到消息的 `uploads.original_name`
+
+搜索复用 `before=<seq>` 游标分页，返回页内按 `seq` 升序排列，客户端展示时按
+最新优先。当前实现使用 SQLite `instr` 做大小写不敏感子串扫描；历史量非常大时
+再评估迁移到 FTS5。不要在没有基准测试的情况下直接替换现有搜索语义。
 
 ## 4. 客户端架构
 
@@ -155,6 +210,8 @@ realtime_connection.dart   WebSocket 建连、心跳、断线重连、事件解�
 attachment_service.dart    附件下载、打开和图片预览
 sync_state.dart            客户端不可变状态
 ```
+
+搜索弹窗直接调用 `SyncController.searchMessages()`，不会替换主时间线状态。
 
 ### 4.2 本地队列
 
@@ -187,15 +244,21 @@ app/lib/ui/widgets/account_settings_dialog.dart
 app/lib/ui/widgets/login_devices_dialog.dart
 app/lib/ui/widgets/image_preview_dialog.dart
 app/lib/ui/widgets/search_dialog.dart
+app/lib/ui/widgets/favorite_folder_picker.dart
 ```
 
-主题：
+当前交互约束：
 
-- `theme_controller.dart` 分别持久化明暗模式和配色。
-- `theme.dart` 管理 Material 3 ColorScheme。
-- 主题菜单是两点：
-  一级菜单 `主题风格` → 二级菜单包含浅色/深色/青绿/蓝色。
-- Web 一级菜单右边缘对齐三点按钮右边缘；其它平台保持各自原有位置。
+- 顶部搜索按钮打开独立搜索弹窗。
+- 消息卡内容包裹在 `SelectionArea` 中，允许鼠标选择和系统快捷键复制。
+- “关于”菜单使用 `url_launcher` 在外部浏览器打开 Releases 页面。
+- 所有平台统一从消息卡右下角三点菜单执行卡片操作。
+- 长按文字只用于文本选择，不再与卡片操作菜单冲突。
+- 星标只标记已收藏状态；左上角图标不再打开收藏管理界面。
+- 桌面、Web、Android、iOS 均使用同一个三点操作菜单。
+- 外部链接实现位于 `app/lib/platform/external_links.dart`。
+- 主题菜单是一级 `主题风格`、二级配色与明暗模式。
+- Web 一级菜单右边缘对齐三点按钮右边缘。
 
 ### 4.4 剪贴板
 
@@ -262,8 +325,6 @@ npm run dev
 
 原生客户端默认连接 `http://127.0.0.1:2501`。Web 使用当前页面 origin。
 
-启动客户端：
-
 ```bash
 cd app
 flutter run -d macos
@@ -272,6 +333,8 @@ flutter run -d chrome
 
 ## 7. 构建与部署
 
+服务器只接收本机构建产物，禁止在服务器上执行 Flutter 或 npm 构建。
+
 ### 7.1 Web
 
 ```bash
@@ -279,13 +342,13 @@ cd app
 flutter build web --release --pwa-strategy=none
 ```
 
-静态目录：
+发布目录：
 
 ```text
-<服务器项目目录>/app/build/web
+<部署目录>/app/build/web
 ```
 
-上传新 Web 构建后应比较：
+发布后比较：
 
 ```text
 本地 app/build/web/main.dart.js
@@ -293,7 +356,7 @@ flutter build web --release --pwa-strategy=none
 HTTPS 实际返回的 main.dart.js
 ```
 
-三者 SHA-256 应一致。
+三者 SHA-256 应一致。Web 更新不需要重启 Node。
 
 ### 7.2 Node 服务
 
@@ -301,31 +364,25 @@ HTTPS 实际返回的 main.dart.js
 cd server
 npm ci
 npm run build
-npm prune --omit=dev
+npm test
 ```
 
-宝塔 Node 项目：
-
-- 启动目录：`server`
-- 启动命令：`npm start`
-- 实例数量：必须为 1
-- 监听：`127.0.0.1:2501`
-- 数据目录：必须位于代码发布目录之外的持久化目录
-
-更新 `server/dist` 后必须重启 Node 项目，纯 Web 静态更新不需要重启 Node。
+只上传 `server/dist`，再重启唯一的 Node 项目。生产数据目录必须位于代码发布目录
+之外，不能随 `dist` 覆盖。
 
 ### 7.3 Nginx
 
 参考 [deploy/nginx.yeomai.conf](deploy/nginx.yeomai.conf)：
 
-- `/api/` 和 `/ws` 反向代理到 `127.0.0.1:2501`
-- 上传关闭请求缓冲
-- WebSocket 配置 Upgrade/Connection
-- `X-Forwarded-For` 必须使用 `$remote_addr`
-- `client_max_body_size` 至少 55 MB
-- WebSocket 读超时应覆盖长连接
+- `/api/` 和 `/ws` 反向代理到本机 Node 端口。
+- 上传关闭请求缓冲。
+- WebSocket 配置 Upgrade/Connection。
+- `X-Forwarded-For` 必须使用 `$remote_addr`。
+- `client_max_body_size` 至少 55 MB。
+- WebSocket 读超时应覆盖长连接。
 
-Nginx 配置修改后先 `nginx -t`，通过后再 reload。
+Nginx 配置修改后先执行 `nginx -t`，通过后再 reload。增加 CDN 时需要单独配置
+可信 `real_ip` 来源。
 
 ### 7.4 macOS
 
@@ -335,10 +392,11 @@ flutter build macos --release
 codesign --force --deep --sign - \
   --entitlements macos/Runner/Release.entitlements \
   build/macos/Build/Products/Release/yeomai_sync.app
+open -n build/macos/Build/Products/Release/yeomai_sync.app
 ```
 
-当前 macOS entitlements 为空，即不使用 App Sandbox。文件打开和 Finder 定位使用
-`MainFlutterWindow.swift` 中的原生 `NSWorkspace` MethodChannel。
+当前 macOS entitlements 为空，不使用 App Sandbox。原生文件操作使用
+`MainFlutterWindow.swift` 中的 MethodChannel。
 
 ### 7.5 Windows、Android、iOS
 
@@ -350,8 +408,6 @@ codesign --force --deep --sign - \
 - `Build macOS`
 - `Build Web`
 
-版本号来自 `app/pubspec.yaml`，工作流会自动生成 Release 文件。
-
 现状：
 
 - Android release 仍使用 debug 签名，不能直接上架 Google Play。
@@ -360,7 +416,7 @@ codesign --force --deep --sign - \
 
 ## 8. 配置与隐私
 
-生产环境配置参考 `server/.env.example`，至少包括：
+公开环境配置只能使用占位值：
 
 ```dotenv
 HOST=127.0.0.1
@@ -369,56 +425,60 @@ DATA_DIR=<服务器持久化数据目录>
 PUBLIC_ORIGIN=https://sync.example.com
 TRUST_PROXY=1
 COOKIE_SECURE=1
+STATIC_DIR=<服务器 Web 构建目录>
 ```
 
-仓库中必须继续使用占位域名，例如 `https://sync.example.com`。
+仓库中必须继续使用 `https://sync.example.com` 一类占位域名。
 
 不要提交：
 
 - 真实 SSH 私钥
-- 真实服务器 IP
+- 真实服务器 IP 或域名
+- 生产环境 `.env`
 - 正式域名证书私钥
 - Apple Team ID、Provisioning Profile
 - Android keystore 和密码
-- 生产环境 `.env`
 - 用户媒体、SQLite 数据库或备份
+- 内部开发测试文档
 
 当前原生登录 Token 设计为应用本地普通存储，不使用 Keychain、Keystore 或凭据管理器。
 这是既定产品决策；若修改，需要同步评估日志、备份和迁移风险。
 
 ## 9. 已知限制与风险
 
-1. 线上 Node 和 Nginx 尚未追上仓库中的安全修复。部署时应优先处理第 3.3 节。
-2. Web 任意文件粘贴受浏览器能力限制；剪贴板图片支持稳定，系统文件直接粘贴不保证所有浏览器可用。
-3. Web 持久存储权限可能被浏览器拒绝；即使授权，用户手动清理站点数据仍会删除待发送队列。
-4. 没有多用户、频道、权限、端到端加密或后台推送。
-5. 移动系统挂起 App 后不会实时接收，重新打开后才补齐。
-6. 视频不播放、不转码、不生成缩略图。
-7. 服务端媒体依赖本地磁盘，不适合直接横向扩容到多实例。
-8. SQLite 与媒体目录必须一起备份和恢复。
-9. Windows、Android 需在对应环境完成安装、升级和文件粘贴真机验收。
-10. 搜索当前扫描单账号时间线和附件名；历史量很大时应升级为 SQLite FTS5。
+1. Web 任意文件粘贴受浏览器能力限制；剪贴板图片支持稳定，系统文件直接粘贴
+   不保证所有浏览器可用。
+2. Web 持久存储权限可能被浏览器拒绝；用户手动清理站点数据仍会删除待发送队列。
+3. 没有多用户、频道、权限、端到端加密或后台推送。
+4. 移动系统挂起 App 后不会实时接收，重新打开后才补齐。
+5. 视频不播放、不转码、不生成缩略图。
+6. 服务端媒体依赖本地磁盘，不适合直接横向扩容到多实例。
+7. SQLite 与媒体目录必须一起备份和恢复。
+8. 搜索当前扫描单账号时间线和附件名；历史量很大时应升级为 SQLite FTS5。
+9. Windows、Android 和 iOS 需要对应设备完成安装、升级和文件粘贴真机验收。
 
 ## 10. 下一任 AI 的建议顺序
 
-1. 先检查 `git status`、当前分支和线上部署哈希，不要覆盖用户未提交修改。
-2. 优先部署当前 `server/dist`，并同步线上 Nginx 的
-   `X-Forwarded-For $remote_addr`，然后重启唯一的 Node 进程。
-3. 验证登录限流、上传中断清理、幂等冲突和 `bytes=-N`。
-4. 在 Windows 和 Android 实机验证剪贴板文件/图片粘贴、下载目录和后台上线。
-5. 继续开发前先运行文档第 5 节的全部检查。
-6. 不要按行数机械拆分代码；按认证、队列、连接、下载和 UI 职责拆分。
-7. 任何构建、提交、推送或线上部署操作，先确认用户当前是否授权。
+1. 读取被忽略的内部开发测试文档，确认真实部署状态和当前授权范围。
+2. 检查 `git status`、当前分支、HEAD 和部署产物哈希，不要覆盖用户修改。
+3. 在任何部署前确认用户是否授权；不要自行 commit、push、建分支或改 Git 历史。
+4. 优先完成线上 Nginx 的 `$remote_addr` 修复，再进行限流与上传回归。
+5. 验证登录限流、上传中断清理、幂等冲突、搜索分页和 `bytes=-N`。
+6. 在 Windows、Android 和 iOS 实机验证剪贴板文件/图片粘贴、下载目录、关于链接
+   和后台恢复。
+7. 继续开发前运行本文第 5 节的全部检查。
 
 ## 11. 最近验证参考
 
-截至 2026-12-01 的本地快照：
+截至 2026-12-03 的本地快照：
 
 ```text
-Flutter tests: 11 passed
-Server tests: 16 passed
-Web deployed: yes
+Flutter tests: 18 passed
+Server tests: 20 passed
+Web release build: passed
 macOS release build: passed
+Web and Node deployed: yes
 ```
 
-部署哈希会随构建变化，不要把本文中的旧哈希当成永久校验值；部署时重新计算并比较。
+部署哈希会随构建变化，不要把旧哈希当成永久校验值。每次发布都应重新计算并比较
+本地、服务器和 HTTPS 返回产物。

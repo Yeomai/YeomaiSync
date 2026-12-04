@@ -28,6 +28,12 @@
 	<true/>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>用于选择要跨设备同步的图片和视频。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于发现同一账号的附近设备并通过局域网直接传输文件。</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_yeomaisync._tcp</string>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

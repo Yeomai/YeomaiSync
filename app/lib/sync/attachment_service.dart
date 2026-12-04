@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import '../api/api_client.dart';
+import '../model/direct_transfer.dart';
 import '../model/message.dart';
 import '../platform/file_actions.dart' as files;
 
@@ -24,4 +25,16 @@ class AttachmentService {
 
   Future<Uint8List> preview(Attachment attachment) =>
       api.downloadAttachment(attachment.id);
+
+  Future<bool> directTransferFileExists(DirectTransferFile file) =>
+      files.directTransferFileExists(file);
+
+  Future<String?> directTransferFilePath(DirectTransferFile file) =>
+      files.directTransferFilePath(file);
+
+  Future<void> openDirectTransferFile(DirectTransferFile file) =>
+      files.openDirectTransferFile(file);
+
+  Future<Uint8List> readDirectTransferFile(DirectTransferFile file) =>
+      files.readDirectTransferFile(file);
 }

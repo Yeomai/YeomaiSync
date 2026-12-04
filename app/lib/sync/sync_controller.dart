@@ -1,15 +1,22 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
 
 import '../api/api_client.dart';
 import '../api/credential_store.dart';
+import '../model/device_presence.dart';
+import '../model/direct_transfer.dart';
 import '../model/login_session.dart';
 import '../model/message.dart';
 import '../model/picked_file.dart';
 import '../model/pending_message.dart';
 import '../platform/desktop_shell.dart';
+import '../platform/device_identity.dart';
+import '../platform/local_network.dart';
 import '../storage/queue_store.dart';
 import 'attachment_service.dart';
 import 'outbox_service.dart';
@@ -31,6 +38,12 @@ class SyncController extends Notifier<SyncState> {
   late OutboxService _outbox;
   late AttachmentService _attachments;
   late final RealtimeConnection _connection;
+  late final LocalDirectNetwork _directNetwork;
+  DirectLocalInfo? _directInfo;
+  final _localPeers = <String, DirectPeer>{};
+  final _knownDevices = <String, DevicePresence>{};
+  bool _registeringDevice = false;
+  bool _flushingDirectMetadata = false;
   bool _flushing = false;
   bool _disposed = false;
 
@@ -44,6 +57,10 @@ class SyncController extends Notifier<SyncState> {
     _session = SessionService(_api);
     _outbox = OutboxService(queue: _queue, api: _api);
     _attachments = AttachmentService(_api);
+    _directNetwork = LocalDirectNetwork(
+      onPeersChanged: _applyLocalPeers,
+      onIncoming: _onIncomingDirectTransfer,
+    );
     _connection = RealtimeConnection(
       onStatus: (status) {
         if (!_disposed) state = state.copyWith(connection: status);
@@ -88,14 +105,18 @@ class SyncController extends Notifier<SyncState> {
 
       final restored = await _session.restore();
       if (_disposed) return;
+      final device = await DeviceIdentity.load();
       state = state.copyWith(
         bootstrapped: true,
         loggedIn: restored.authenticated,
         username: restored.username,
+        currentDeviceName: device.name,
       );
       if (restored.authenticated) {
         await DesktopShell.authenticatedChanged(true);
+        await _initializeDirectNetwork();
         await _refreshLatest();
+        await _refreshFavorites();
         _connect();
         unawaited(_flushQueue());
       }
@@ -126,12 +147,16 @@ class SyncController extends Notifier<SyncState> {
         username,
         password,
       );
+      final device = await DeviceIdentity.load();
       state = state.copyWith(
         loggedIn: true,
         username: resolvedUsername,
+        currentDeviceName: device.name,
         loading: false,
       );
       await _refreshLatest();
+      await _refreshFavorites();
+      await _initializeDirectNetwork();
       _connect();
       unawaited(_flushQueue());
     } catch (error) {
@@ -145,14 +170,18 @@ class SyncController extends Notifier<SyncState> {
       return false;
     }
     _closeSocket();
+    await _directNetwork.stop();
     await _session.logout();
     state = state.copyWith(
       loggedIn: false,
       username: null,
+      currentDeviceName: null,
       messages: const [],
+      favorites: const [],
       downloadedAttachments: const {},
       downloadProgress: const {},
       connection: ConnectionStatus.offline,
+      onlineDevices: const [],
       clearError: true,
     );
     return true;
@@ -186,12 +215,46 @@ class SyncController extends Notifier<SyncState> {
     }
   }
 
+  Future<String?> updateDeviceName(String value) async {
+    final cleanName = value.trim();
+    if (cleanName.isEmpty) return '设备名称不能为空';
+    if (cleanName.length > 100) return '设备名称不能超过 100 个字符';
+    try {
+      final identity = await DeviceIdentity.updateName(cleanName);
+      _directNetwork.setDeviceName(identity.name);
+      state = state.copyWith(currentDeviceName: identity.name);
+      try {
+        await _api.updateCurrentDeviceMetadata();
+      } catch (error) {
+        if (error is ApiException && error.isUnauthorized) {
+          _expireSession();
+          return error.message;
+        }
+        debugPrint('Device name saved locally; server sync deferred: $error');
+      }
+      if (!kIsWeb && _directInfo != null) {
+        await _registerDevice();
+      }
+      await _refreshDevices();
+      return null;
+    } catch (error) {
+      return _messageFor(error);
+    }
+  }
+
   Future<void> loadLatest() => _refreshLatest(showLoading: true);
 
   Future<void> resume() async {
     if (!state.loggedIn) return;
+    if (!kIsWeb) {
+      await _directNetwork.stop();
+      _localPeers.clear();
+      _directInfo = null;
+      await _initializeDirectNetwork();
+    }
     await _refreshDownloadedAttachments();
     await _refreshLatest();
+    await _refreshFavorites();
     if (!_connection.isConnected) {
       _connect();
     } else {
@@ -204,9 +267,10 @@ class SyncController extends Notifier<SyncState> {
   Map<String, String> get mediaHeaders => _api.mediaHeaders;
 
   Future<void> _refreshDownloadedAttachments() async {
-    final attachments = state.messages
-        .expand((message) => message.attachments)
-        .toList(growable: false);
+    final attachments = [
+      ...state.messages,
+      ...state.favorites.map((favorite) => favorite.message),
+    ].expand((message) => message.attachments).toList(growable: false);
     try {
       final downloaded = await _attachments.downloadedIds(
         attachments,
@@ -217,6 +281,45 @@ class SyncController extends Notifier<SyncState> {
       }
     } catch (error) {
       debugPrint('Failed to refresh downloaded attachments: $error');
+    }
+  }
+
+  Future<void> _refreshDirectFileAvailability() async {
+    final files =
+        [
+              ...state.messages,
+              ...state.favorites.map((favorite) => favorite.message),
+            ]
+            .where((message) => message.isDirectTransfer)
+            .expand((message) => message.directTransfer!.files)
+            .toList(growable: false);
+    if (files.isEmpty) return;
+    final paths = Map<String, String>.of(state.directFilePaths);
+    for (final file in files) {
+      if (paths.containsKey(file.id)) continue;
+      try {
+        final path = await _attachments.directTransferFilePath(file);
+        if (path != null) paths[file.id] = path;
+      } catch (error) {
+        debugPrint('Failed to inspect direct file ${file.id}: $error');
+      }
+    }
+    if (!_disposed && paths.length != state.directFilePaths.length) {
+      state = state.copyWith(directFilePaths: paths);
+    }
+  }
+
+  Future<void> _refreshFavorites() async {
+    if (!state.loggedIn) return;
+    try {
+      final snapshot = await _api.favorites();
+      if (_disposed) return;
+      state = state.copyWith(favorites: snapshot.items);
+      await _refreshDownloadedAttachments();
+      await _refreshDirectFileAvailability();
+    } catch (error) {
+      state = state.copyWith(error: _messageFor(error));
+      if (error is ApiException && error.isUnauthorized) _expireSession();
     }
   }
 
@@ -232,6 +335,7 @@ class SyncController extends Notifier<SyncState> {
         clearError: true,
       );
       await _refreshDownloadedAttachments();
+      await _refreshDirectFileAvailability();
     } catch (error) {
       state = state.copyWith(loading: false, error: _messageFor(error));
       if (error is ApiException && error.isUnauthorized) _expireSession();
@@ -273,31 +377,580 @@ class SyncController extends Notifier<SyncState> {
     _connection.connect(_api.websocketUrl(), _api.token);
   }
 
+  Future<void> _initializeDirectNetwork() async {
+    if (kIsWeb || !state.loggedIn) return;
+    final preferences = await SharedPreferences.getInstance();
+    await _loadCachedDevices(preferences);
+    try {
+      final identity = await DeviceIdentity.load();
+      _directInfo = await _directNetwork.start(
+        deviceId: identity.id,
+        deviceName: identity.name,
+        platform: identity.platform,
+        isTrusted: (deviceId, publicKey, keyGeneration) {
+          if (deviceId == identity.id) return false;
+          final device = _knownDevices[deviceId];
+          if (device == null ||
+              device.publicKey != publicKey ||
+              device.keyGeneration != keyGeneration ||
+              device.trustedAt == null) {
+            return false;
+          }
+          return DateTime.now().difference(device.trustedAt!) <=
+              const Duration(days: 30);
+        },
+      );
+      state = state.copyWith(localDirectSupported: _directInfo != null);
+      if (_directInfo != null) {
+        await _registerDevice();
+        await _refreshDevices();
+      }
+    } catch (error) {
+      debugPrint('Local direct network initialization failed: $error');
+      state = state.copyWith(
+        localDirectSupported: false,
+        error: '局域网直传暂不可用：${_messageFor(error)}',
+      );
+    }
+  }
+
+  Future<void> _registerDevice() async {
+    if (_registeringDevice || _directInfo == null || !state.loggedIn) return;
+    _registeringDevice = true;
+    try {
+      await _api.registerDevice(
+        publicKey: _directInfo!.publicKey,
+        keyGeneration: _directInfo!.keyGeneration,
+      );
+    } catch (error) {
+      if (error is ApiException && error.isUnauthorized) {
+        _expireSession();
+      } else {
+        debugPrint('Device registration deferred: $error');
+      }
+    } finally {
+      _registeringDevice = false;
+    }
+  }
+
+  Future<void> _refreshDevices() async {
+    if (!state.loggedIn) return;
+    try {
+      final devices = await _api.devices();
+      _applyServerDevices(devices, refreshTrust: true);
+    } catch (error) {
+      if (error is ApiException && error.isUnauthorized) _expireSession();
+    }
+  }
+
+  void _applyServerDevices(
+    List<DevicePresence> devices, {
+    bool refreshTrust = false,
+  }) {
+    final now = DateTime.now();
+    if (refreshTrust) {
+      final activeIds = devices.map((device) => device.id).toSet();
+      _knownDevices.removeWhere((id, _) => !activeIds.contains(id));
+    }
+    for (final device in devices) {
+      final peer = _localPeers[device.id];
+      final previous = _knownDevices[device.id];
+      final localNetwork = device.current
+          ? LocalNetworkState.onlineOnly
+          : device.isWeb
+          ? LocalNetworkState.unsupported
+          : peer != null
+          ? LocalNetworkState.available
+          : LocalNetworkState.onlineOnly;
+      _knownDevices[device.id] = device.copyWith(
+        localNetwork: localNetwork,
+        host: peer?.host,
+        port: peer?.port,
+        tlsFingerprint: peer?.tlsFingerprint,
+        trustedAt: device.current
+            ? null
+            : device.publicKey != null && refreshTrust
+            ? now
+            : device.publicKey != null
+            ? previous?.trustedAt ?? now
+            : null,
+      );
+    }
+    _refreshVisibleDevices();
+    unawaited(_persistKnownDevices());
+  }
+
+  void _applyLocalPeers(List<DirectPeer> peers) {
+    _localPeers
+      ..clear()
+      ..addEntries(peers.map((peer) => MapEntry(peer.deviceId, peer)));
+    for (final entry in _knownDevices.entries.toList(growable: false)) {
+      final peer = _localPeers[entry.key];
+      _knownDevices[entry.key] = entry.value.copyWith(
+        online: peer != null ? true : entry.value.online,
+        localNetwork: entry.value.isWeb
+            ? LocalNetworkState.unsupported
+            : peer != null
+            ? LocalNetworkState.available
+            : LocalNetworkState.onlineOnly,
+        host: peer?.host,
+        port: peer?.port,
+        tlsFingerprint: peer?.tlsFingerprint,
+      );
+    }
+    _refreshVisibleDevices();
+  }
+
+  void _refreshVisibleDevices() {
+    final values =
+        _knownDevices.values
+            .where(
+              (device) =>
+                  device.online ||
+                  device.localNetwork == LocalNetworkState.available,
+            )
+            .toList(growable: false)
+          ..sort((left, right) {
+            if (left.current != right.current) return left.current ? -1 : 1;
+            final leftScore = _networkScore(left.localNetwork);
+            final rightScore = _networkScore(right.localNetwork);
+            if (leftScore != rightScore) return rightScore.compareTo(leftScore);
+            return (left.name ?? '').compareTo(right.name ?? '');
+          });
+    state = state.copyWith(onlineDevices: values);
+  }
+
+  int _networkScore(LocalNetworkState value) => switch (value) {
+    LocalNetworkState.available => 4,
+    LocalNetworkState.checking => 3,
+    LocalNetworkState.onlineOnly => 2,
+    LocalNetworkState.unsupported => 1,
+    LocalNetworkState.permissionDenied => 0,
+    LocalNetworkState.trustExpired => -1,
+  };
+
+  Future<void> _loadCachedDevices(SharedPreferences preferences) async {
+    final raw = preferences.getString('trusted_devices_v1');
+    if (raw == null) return;
+    try {
+      final values = jsonDecode(raw) as List<dynamic>;
+      for (final value in values) {
+        final map = value as Map<String, dynamic>;
+        final trustedAt = DateTime.tryParse(map['trustedAt'] as String? ?? '');
+        if (trustedAt == null ||
+            DateTime.now().difference(trustedAt) > const Duration(days: 30)) {
+          continue;
+        }
+        final device = DevicePresence.fromJson(map).copyWith(
+          online: false,
+          localNetwork: map['platform'] == 'web'
+              ? LocalNetworkState.unsupported
+              : LocalNetworkState.onlineOnly,
+          trustedAt: trustedAt,
+        );
+        _knownDevices[device.id] = device;
+      }
+      _refreshVisibleDevices();
+    } catch (error) {
+      debugPrint('Failed to read trusted device cache: $error');
+    }
+  }
+
+  Future<void> _persistKnownDevices() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final values = _knownDevices.values
+          .where((device) => device.current || device.trustedAt != null)
+          .map(
+            (device) => {
+              'id': device.id,
+              'name': device.name,
+              'platform': device.platform,
+              'online': device.online,
+              'current': device.current,
+              'lastSeenAt': device.lastSeenAt?.toIso8601String(),
+              'publicKey': device.publicKey,
+              'keyGeneration': device.keyGeneration,
+              'trustedAt': device.trustedAt?.toIso8601String(),
+            },
+          )
+          .toList(growable: false);
+      await preferences.setString('trusted_devices_v1', jsonEncode(values));
+    } catch (error) {
+      debugPrint('Failed to save trusted device cache: $error');
+    }
+  }
+
+  Future<String?> sendDirectTransfer(
+    DevicePresence target,
+    List<PickedFile> files,
+    String text,
+  ) async {
+    final peer = _localPeers[target.id];
+    if (peer == null || !target.directCapable) {
+      const message = '目标设备当前不可局域直连';
+      state = state.copyWith(error: message);
+      return message;
+    }
+    final transferId = const Uuid().v4();
+    var created = false;
+    var preparedFiles = const <DirectTransferFile>[];
+    DirectTransferStatus? lastServerStatus;
+    state = state.copyWith(
+      directTransferName: target.name,
+      directTransferStatus: '正在准备',
+      directTransferProgress: 0,
+      clearError: true,
+    );
+    try {
+      await _directNetwork.send(
+        peer: peer,
+        transferId: transferId,
+        text: text,
+        files: files,
+        onPrepared: (id, readyFiles) async {
+          preparedFiles = readyFiles;
+          await _upsertQueuedDirectAttempt(
+            transferId: id,
+            recipientDeviceId: target.id,
+            text: text,
+            files: preparedFiles,
+            status: DirectTransferStatus.waiting,
+          );
+          try {
+            final message = await _api.createDirectTransfer(
+              transferId: id,
+              recipientDeviceId: target.id,
+              text: text,
+              files: preparedFiles,
+            );
+            created = true;
+            lastServerStatus = DirectTransferStatus.waiting;
+            _upsertMessage(message);
+            await _removeQueuedDirectAttempt(id);
+          } on ApiException catch (error) {
+            if (error.isUnauthorized) rethrow;
+            debugPrint('Direct transfer metadata queued: $error');
+          }
+        },
+        onProgress: (progress) async {
+          if (!_disposed) {
+            state = state.copyWith(
+              directTransferStatus: switch (progress.phase) {
+                DirectTransferStatus.waiting => '正在准备',
+                DirectTransferStatus.transferring =>
+                  progress.currentFile == null
+                      ? '正在传输'
+                      : '正在传输 ${progress.currentFile}',
+                DirectTransferStatus.verifying => '正在校验',
+                DirectTransferStatus.completed => '发送完成',
+                _ => '正在传输',
+              },
+              directTransferProgress: progress.fraction,
+            );
+          }
+          if (created &&
+              progress.phase != DirectTransferStatus.waiting &&
+              progress.phase != lastServerStatus) {
+            try {
+              lastServerStatus = progress.phase;
+              await _notifyDirectTransfer(transferId, progress.phase);
+            } catch (error) {
+              created = false;
+              lastServerStatus = null;
+              await _upsertQueuedDirectAttempt(
+                transferId: transferId,
+                recipientDeviceId: target.id,
+                text: text,
+                files: preparedFiles,
+                status: progress.phase,
+              );
+              debugPrint('Direct metadata update queued: $error');
+            }
+          } else if (!created &&
+              progress.phase != DirectTransferStatus.waiting) {
+            await _upsertQueuedDirectAttempt(
+              transferId: transferId,
+              recipientDeviceId: target.id,
+              text: text,
+              files: preparedFiles,
+              status: progress.phase,
+            );
+          }
+        },
+      );
+      unawaited(_flushQueuedDirectMetadata());
+      final directPaths = Map<String, String>.of(state.directFilePaths);
+      for (final file in preparedFiles) {
+        try {
+          final path = await _attachments.directTransferFilePath(file);
+          if (path != null) directPaths[file.id] = path;
+        } catch (error) {
+          debugPrint('Failed to remember sent direct file ${file.id}: $error');
+        }
+      }
+      if (!_disposed) {
+        state = state.copyWith(directFilePaths: directPaths);
+      }
+      state = state.copyWith(directTransferProgress: 1);
+      unawaited(
+        Future<void>.delayed(const Duration(seconds: 2), () {
+          if (!_disposed) {
+            state = state.copyWith(clearDirectState: true);
+          }
+        }),
+      );
+      return null;
+    } catch (error) {
+      debugPrint('Direct transfer failed: $error');
+      final message = _messageFor(error);
+      if (created &&
+          lastServerStatus != null &&
+          !{
+            DirectTransferStatus.completed,
+            DirectTransferStatus.failed,
+            DirectTransferStatus.canceled,
+            DirectTransferStatus.expired,
+            DirectTransferStatus.rejected,
+          }.contains(lastServerStatus)) {
+        try {
+          await _notifyDirectTransfer(
+            transferId,
+            DirectTransferStatus.failed,
+            errorCode: 'direct_transfer_failed',
+            errorMessage: message,
+          );
+        } catch (_) {
+          // The server will expire the metadata if it cannot be updated.
+        }
+      } else if (!created) {
+        await _upsertQueuedDirectAttempt(
+          transferId: transferId,
+          recipientDeviceId: target.id,
+          text: text,
+          files: preparedFiles,
+          status: DirectTransferStatus.failed,
+          errorCode: 'direct_transfer_failed',
+          errorMessage: message,
+        );
+      }
+      state = state.copyWith(
+        error: message,
+        directTransferStatus: '发送失败',
+        clearDirectState: false,
+      );
+      return message;
+    }
+  }
+
+  Future<void> _notifyDirectTransfer(
+    String transferId,
+    DirectTransferStatus status, {
+    String? errorCode,
+    String? errorMessage,
+  }) async {
+    final message = await _api.updateDirectTransfer(
+      transferId,
+      status,
+      errorCode: errorCode,
+      errorMessage: errorMessage,
+    );
+    _upsertMessage(message);
+  }
+
+  static const _queuedDirectKey = 'pending_direct_attempts_v1';
+
+  Future<void> _upsertQueuedDirectAttempt({
+    required String transferId,
+    required String recipientDeviceId,
+    required String text,
+    required List<DirectTransferFile> files,
+    required DirectTransferStatus status,
+    String? errorCode,
+    String? errorMessage,
+  }) async {
+    if (files.isEmpty && text.trim().isEmpty) return;
+    final preferences = await SharedPreferences.getInstance();
+    final current = _decodeQueuedDirectAttempts(
+      preferences.getString(_queuedDirectKey),
+    );
+    current.removeWhere((item) => item['transferId'] == transferId);
+    current.add({
+      'transferId': transferId,
+      'recipientDeviceId': recipientDeviceId,
+      'text': text,
+      'status': status.name,
+      'errorCode': errorCode,
+      'errorMessage': errorMessage,
+      'files': files
+          .map(
+            (file) => {
+              'id': file.id,
+              'name': file.name,
+              'mime': file.mime,
+              'size': file.size,
+              'sha256': file.sha256,
+            },
+          )
+          .toList(growable: false),
+    });
+    final limited = current.length > 100
+        ? current.sublist(current.length - 100)
+        : current;
+    await preferences.setString(_queuedDirectKey, jsonEncode(limited));
+  }
+
+  List<Map<String, dynamic>> _decodeQueuedDirectAttempts(String? raw) {
+    if (raw == null) return [];
+    try {
+      return (jsonDecode(raw) as List<dynamic>)
+          .map((item) => Map<String, dynamic>.from(item as Map))
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> _removeQueuedDirectAttempt(String transferId) async {
+    final preferences = await SharedPreferences.getInstance();
+    final current = _decodeQueuedDirectAttempts(
+      preferences.getString(_queuedDirectKey),
+    )..removeWhere((item) => item['transferId'] == transferId);
+    await preferences.setString(_queuedDirectKey, jsonEncode(current));
+  }
+
+  Future<void> _flushQueuedDirectMetadata() async {
+    if (_flushingDirectMetadata || !state.loggedIn || !state.online) return;
+    _flushingDirectMetadata = true;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final queued = _decodeQueuedDirectAttempts(
+        preferences.getString(_queuedDirectKey),
+      );
+      for (final item in queued) {
+        try {
+          final transferId = item['transferId'] as String;
+          final files = (item['files'] as List<dynamic>)
+              .map(
+                (value) => DirectTransferFile.fromJson(
+                  Map<String, dynamic>.from(value as Map),
+                ),
+              )
+              .toList(growable: false);
+          var message = await _api.createDirectTransfer(
+            transferId: transferId,
+            recipientDeviceId: item['recipientDeviceId'] as String,
+            text: item['text'] as String? ?? '',
+            files: files,
+          );
+          _upsertMessage(message);
+          final target = directTransferStatusFromJson(
+            item['status'] as String? ?? 'waiting',
+          );
+          final statuses = switch (target) {
+            DirectTransferStatus.transferring => const [
+              DirectTransferStatus.transferring,
+            ],
+            DirectTransferStatus.verifying => const [
+              DirectTransferStatus.transferring,
+              DirectTransferStatus.verifying,
+            ],
+            DirectTransferStatus.completed => const [
+              DirectTransferStatus.transferring,
+              DirectTransferStatus.verifying,
+              DirectTransferStatus.completed,
+            ],
+            DirectTransferStatus.rejected ||
+            DirectTransferStatus.canceled ||
+            DirectTransferStatus.failed ||
+            DirectTransferStatus.expired => [target],
+            DirectTransferStatus.waiting => const <DirectTransferStatus>[],
+          };
+          for (final status in statuses) {
+            if (message.directTransfer?.status == status) continue;
+            message = await _api.updateDirectTransfer(
+              transferId,
+              status,
+              errorCode: item['errorCode'] as String?,
+              errorMessage: item['errorMessage'] as String?,
+            );
+            _upsertMessage(message);
+          }
+          await _removeQueuedDirectAttempt(transferId);
+        } on ApiException catch (error) {
+          if (error.isUnauthorized) {
+            _expireSession();
+            break;
+          }
+          debugPrint('Direct metadata sync deferred: $error');
+          break;
+        }
+      }
+    } finally {
+      _flushingDirectMetadata = false;
+    }
+  }
+
+  void _onIncomingDirectTransfer(DirectIncomingEvent event) {
+    if (!event.completed) {
+      state = state.copyWith(error: event.error ?? '局域网文件接收失败');
+      return;
+    }
+    final paths = Map<String, String>.of(state.directFilePaths);
+    for (final file in event.files) {
+      paths[file.id] = file.path;
+    }
+    state = state.copyWith(directFilePaths: paths);
+  }
+
   void _onConnectionEvent(Map<String, dynamic> event) {
     switch (event['type']) {
       case 'ready':
         state = state.copyWith(clearError: true);
+        unawaited(_registerDevice());
+        unawaited(_refreshDevices());
+        unawaited(_flushQueuedDirectMetadata());
         unawaited(_refreshLatest());
+        unawaited(_refreshFavorites());
         unawaited(_flushQueue());
       case 'message.created':
         final message = Message.fromJson(
           event['message'] as Map<String, dynamic>,
         );
         _upsertMessage(message);
+      case 'message.updated':
+        final message = Message.fromJson(
+          event['message'] as Map<String, dynamic>,
+        );
+        _upsertMessage(message);
+      case 'devices.snapshot':
+      case 'devices.changed':
+        _applyServerDevices(
+          (event['items'] as List<dynamic>)
+              .map(
+                (item) => DevicePresence.fromJson(item as Map<String, dynamic>),
+              )
+              .toList(growable: false),
+          refreshTrust: true,
+        );
+        if (!kIsWeb) _directNetwork.requestScan();
       case 'message.deleted':
         final id = event['id'] as String;
         state = state.copyWith(
           messages: state.messages
               .where((message) => message.id != id)
               .toList(growable: false),
+          favorites: state.favorites
+              .where((favorite) => favorite.message.id != id)
+              .toList(growable: false),
         );
       case 'session.revoked':
         _expireSession();
       case 'messages.cleared':
-        state = state.copyWith(
-          messages: const [],
-          downloadedAttachments: const {},
-        );
+        unawaited(_refreshLatest());
+        unawaited(_refreshFavorites());
+      case 'favorites.changed':
+        unawaited(_refreshFavorites());
     }
   }
 
@@ -485,6 +1138,9 @@ class SyncController extends Notifier<SyncState> {
         messages: state.messages
             .where((message) => message.id != id)
             .toList(growable: false),
+        favorites: state.favorites
+            .where((favorite) => favorite.message.id != id)
+            .toList(growable: false),
       );
       unawaited(_refreshDownloadedAttachments());
     } catch (error) {
@@ -495,11 +1151,8 @@ class SyncController extends Notifier<SyncState> {
   Future<String?> clearAllMessages() async {
     try {
       await _api.clearAllMessages();
-      state = state.copyWith(
-        messages: const [],
-        hasMore: false,
-        downloadedAttachments: const {},
-      );
+      await _refreshLatest();
+      await _refreshFavorites();
       return null;
     } catch (error) {
       return _messageFor(error);
@@ -507,6 +1160,52 @@ class SyncController extends Notifier<SyncState> {
   }
 
   Future<List<LoginSession>> loginSessions() => _session.loginSessions();
+
+  Future<String?> favoriteMessage(Message message) async {
+    try {
+      final direct = message.directTransfer;
+      List<String>? attachmentIds;
+      if (message.isDirectTransfer && direct != null) {
+        if (direct.status != DirectTransferStatus.completed) {
+          return '直传尚未完成，暂时不能收藏到服务器';
+        }
+        attachmentIds = [];
+        for (final file in direct.files) {
+          final path =
+              state.directFilePaths[file.id] ??
+              await _attachments.directTransferFilePath(file);
+          if (path == null) {
+            return '该直传文件未保存在当前设备，无法上传；请在接收文件的设备上收藏';
+          }
+          await _api.uploadAttachment(
+            PendingAttachment(
+              id: file.id,
+              name: file.name,
+              mime: file.mime,
+              size: file.size,
+              path: path,
+            ),
+          );
+          attachmentIds.add(file.id);
+        }
+      }
+      await _api.favoriteMessage(message.id, attachmentIds: attachmentIds);
+      await Future.wait([_refreshLatest(), _refreshFavorites()]);
+      return null;
+    } catch (error) {
+      return _messageFor(error);
+    }
+  }
+
+  Future<String?> removeMessageFavorite(String messageId) async {
+    try {
+      await _api.removeMessageFavorite(messageId);
+      await _refreshFavorites();
+      return null;
+    } catch (error) {
+      return _messageFor(error);
+    }
+  }
 
   Future<String?> revokeLoginSession(String id) async {
     try {
@@ -566,6 +1265,17 @@ class SyncController extends Notifier<SyncState> {
     }
   }
 
+  Future<void> openDirectTransferFile(DirectTransferFile file) async {
+    try {
+      await _attachments.openDirectTransferFile(file);
+    } catch (error) {
+      state = state.copyWith(error: _messageFor(error));
+    }
+  }
+
+  Future<Uint8List> previewDirectTransferFile(DirectTransferFile file) =>
+      _attachments.readDirectTransferFile(file);
+
   void _setAttachmentDownloaded(String id, bool downloaded) {
     final values = Set<String>.of(state.downloadedAttachments);
     final changed = downloaded ? values.add(id) : values.remove(id);
@@ -590,14 +1300,18 @@ class SyncController extends Notifier<SyncState> {
 
   void _expireSession() {
     _closeSocket();
+    unawaited(_directNetwork.stop());
     unawaited(_session.forget());
     state = state.copyWith(
       loggedIn: false,
       username: null,
+      currentDeviceName: null,
       messages: const [],
+      favorites: const [],
       downloadedAttachments: const {},
       downloadProgress: const {},
       connection: ConnectionStatus.offline,
+      onlineDevices: const [],
       error: '登录已过期，请重新登录；待发送内容仍保留',
     );
   }
@@ -607,6 +1321,7 @@ class SyncController extends Notifier<SyncState> {
   String _messageFor(Object error) {
     if (error is ApiException) return error.message;
     if (error is StateError) return error.message;
+    if (error is FormatException) return error.message;
     return '操作失败，请稍后重试';
   }
 
@@ -617,5 +1332,6 @@ class SyncController extends Notifier<SyncState> {
   void _dispose() {
     _disposed = true;
     _closeSocket();
+    unawaited(_directNetwork.stop());
   }
 }

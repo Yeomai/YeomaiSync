@@ -44,3 +44,11 @@ double snackBarWidth(BuildContext context) {
   final availableWidth = MediaQuery.sizeOf(context).width - 32;
   return availableWidth < 360 ? availableWidth : 360;
 }
+
+String shortFavoriteText(String text, {int maxCharacters = 5}) {
+  final compact = text.trim().replaceAll(RegExp(r'\s+'), ' ');
+  final runes = compact.runes.toList(growable: false);
+  return runes.length > maxCharacters
+      ? '${String.fromCharCodes(runes.take(maxCharacters))}…'
+      : compact;
+}

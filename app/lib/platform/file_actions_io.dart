@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../api/api_client.dart';
+import '../model/direct_transfer.dart';
 import '../model/message.dart';
 
 const _macFileChannel = MethodChannel('site.yeomai.yeomaiSync/files');
@@ -27,6 +28,59 @@ Future<Directory> _attachmentDirectory() async {
     throw const ApiException('无法获取系统下载目录');
   }
   return getTemporaryDirectory();
+}
+
+Future<Directory> _directTransferDirectory() async {
+  if (defaultTargetPlatform == TargetPlatform.macOS ||
+      defaultTargetPlatform == TargetPlatform.windows) {
+    return _attachmentDirectory();
+  }
+  final support = await getApplicationSupportDirectory();
+  final directory = Directory(p.join(support.path, 'direct_files'));
+  await directory.create(recursive: true);
+  return directory;
+}
+
+Attachment _directAttachment(DirectTransferFile file) =>
+    Attachment(id: file.id, name: file.name, mime: file.mime, size: file.size);
+
+bool _isCompleteFile(File file, int size) {
+  final stat = file.statSync();
+  return stat.type == FileSystemEntityType.file && stat.size == size;
+}
+
+Future<File> _directTransferFile(DirectTransferFile file) async {
+  final attachment = _directAttachment(file);
+  final directory = await _directTransferDirectory();
+  final target = File(_attachmentPath(directory, attachment));
+  if (_isCompleteFile(target, file.size)) return target;
+
+  final legacyDirectory = await _attachmentDirectory();
+  if (p.equals(directory.path, legacyDirectory.path)) return target;
+  final legacy = File(_attachmentPath(legacyDirectory, attachment));
+  if (!_isCompleteFile(legacy, file.size)) return target;
+
+  await directory.create(recursive: true);
+  try {
+    await legacy.rename(target.path);
+  } on FileSystemException {
+    await legacy.copy(target.path);
+    await legacy.delete();
+  }
+  return target;
+}
+
+Future<String> incomingDirectTransferPath({
+  required String fileId,
+  required String name,
+  required String mime,
+  required int size,
+}) async {
+  final directory = await _directTransferDirectory();
+  return _attachmentPath(
+    directory,
+    Attachment(id: fileId, name: name, mime: mime, size: size),
+  );
 }
 
 Future<File?> _completeDownload(Attachment attachment) async {
@@ -119,4 +173,36 @@ Future<void> openDownloadedAttachment(
   } else {
     await _openWithSystem(file.path, attachment.mime);
   }
+}
+
+Future<bool> directTransferFileExists(DirectTransferFile file) async {
+  return await directTransferFilePath(file) != null;
+}
+
+Future<String?> directTransferFilePath(DirectTransferFile file) async {
+  final localFile = await _directTransferFile(file);
+  return _isCompleteFile(localFile, file.size) ? localFile.path : null;
+}
+
+Future<void> openDirectTransferFile(DirectTransferFile file) async {
+  final localFile = await _directTransferFile(file);
+  if (!_isCompleteFile(localFile, file.size)) {
+    throw const ApiException('直接传输的本地文件已不存在', code: 'direct_file_missing');
+  }
+  if (defaultTargetPlatform == TargetPlatform.macOS ||
+      defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.linux) {
+    await _revealInFileManager(localFile.path);
+  } else {
+    await _openWithSystem(localFile.path, file.mime);
+  }
+}
+
+Future<Uint8List> readDirectTransferFile(DirectTransferFile file) async {
+  final localFile = await _directTransferFile(file);
+  final bytes = await localFile.readAsBytes();
+  if (bytes.length != file.size) {
+    throw const ApiException('直接传输的本地文件不完整', code: 'direct_file_incomplete');
+  }
+  return bytes;
 }

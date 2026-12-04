@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -56,6 +56,16 @@ async function tempPartFiles(directory = dataDir): Promise<string[]> {
   return (await fs.promises.readdir(path.join(directory, "tmp"))).filter((name) =>
     name.endsWith(".part"),
   );
+}
+
+async function nextEventOfType(
+  next: () => Promise<Buffer>,
+  type: string,
+): Promise<Record<string, unknown>> {
+  while (true) {
+    const event = JSON.parse((await next()).toString()) as Record<string, unknown>;
+    if (event.type === type) return event;
+  }
 }
 
 before(async () => {
@@ -378,9 +388,7 @@ test("sends realtime events and deletes media globally", async () => {
     body: JSON.stringify({ id: messageId, text: "", attachmentIds: [uploadId] }),
   });
   assert.equal(created.status, 201);
-  const event = JSON.parse((await nextUpdate()).toString()) as {
-    type: string;
-  };
+  const event = await nextEventOfType(nextUpdate, "message.created");
   assert.equal(event.type, "message.created");
 
   const deleted = await fetch(`${baseUrl}/api/v1/messages/${messageId}`, {
@@ -591,10 +599,7 @@ test("lists device sessions and revokes only the selected device", async () => {
     headers: { Authorization: `Bearer ${currentToken}` },
   });
   assert.equal(revoked.status, 204);
-  assert.equal(
-    (JSON.parse((await nextEvent()).toString()) as { type: string }).type,
-    "session.revoked",
-  );
+  await nextEventOfType(nextEvent, "session.revoked");
   const otherSession = await fetch(`${baseUrl}/api/v1/auth/session`, {
     headers: { Authorization: `Bearer ${otherToken}` },
   });
@@ -605,6 +610,258 @@ test("lists device sessions and revokes only the selected device", async () => {
   });
   assert.equal(currentSession.status, 200);
   socket.close();
+});
+
+test("manages nested favorites and preserves them when clearing messages", async () => {
+  const db = openDatabase(dataDir);
+  await setAccount(db, "owner", "test-password");
+  const favoriteToken = createSession(db, 30);
+  db.close();
+  const headers = {
+    Authorization: `Bearer ${favoriteToken}`,
+    "Content-Type": "application/json",
+  };
+
+  const rootResponse = await fetch(`${baseUrl}/api/v1/favorite-folders`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ name: "项目" }),
+  });
+  assert.equal(rootResponse.status, 201);
+  const root = (await rootResponse.json()) as {
+    id: string;
+    name: string;
+    parentId: string | null;
+  };
+  assert.equal(root.parentId, null);
+
+  const childResponse = await fetch(`${baseUrl}/api/v1/favorite-folders`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ name: "灵感", parentId: root.id }),
+  });
+  assert.equal(childResponse.status, 201);
+  const child = (await childResponse.json()) as {
+    id: string;
+    parentId: string | null;
+  };
+  assert.equal(child.parentId, root.id);
+
+  const duplicate = await fetch(`${baseUrl}/api/v1/favorite-folders`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ name: "灵感", parentId: root.id }),
+  });
+  assert.equal(duplicate.status, 409);
+
+  const renamed = await fetch(
+    `${baseUrl}/api/v1/favorite-folders/${child.id}`,
+    {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ name: "灵感归档" }),
+    },
+  );
+  assert.equal(renamed.status, 200);
+  assert.equal(((await renamed.json()) as { name: string }).name, "灵感归档");
+
+  const uploadId = randomUUID();
+  assert.equal(
+    (await uploadWithToken(uploadId, favoriteToken, PNG, "keep.png")).status,
+    201,
+  );
+  const favoriteMessageId = randomUUID();
+  const favoriteMessage = await fetch(`${baseUrl}/api/v1/messages`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      id: favoriteMessageId,
+      text: "保留的收藏",
+      attachmentIds: [uploadId],
+    }),
+  });
+  assert.equal(favoriteMessage.status, 201);
+
+  const ordinaryMessageId = randomUUID();
+  assert.equal(
+    (
+      await fetch(`${baseUrl}/api/v1/messages`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          id: ordinaryMessageId,
+          text: "普通消息",
+          attachmentIds: [],
+        }),
+      })
+    ).status,
+    201,
+  );
+
+  const favorite = await fetch(
+    `${baseUrl}/api/v1/messages/${favoriteMessageId}/favorite`,
+    {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ folderId: root.id }),
+    },
+  );
+  assert.equal(favorite.status, 200);
+  assert.equal(
+    (
+      await fetch(`${baseUrl}/api/v1/messages/${ordinaryMessageId}/favorite`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ folderId: child.id }),
+      })
+    ).status,
+    200,
+  );
+
+  const snapshotResponse = await fetch(`${baseUrl}/api/v1/favorites`, {
+    headers,
+  });
+  assert.equal(snapshotResponse.status, 200);
+  const snapshot = (await snapshotResponse.json()) as {
+    folders: { id: string; name: string; parentId: string | null }[];
+    items: { folderId: string; message: { id: string } }[];
+  };
+  assert.equal(snapshot.folders.length, 2);
+  assert.equal(snapshot.items.length, 2);
+  assert.equal(
+    snapshot.items.find((item) => item.message.id === favoriteMessageId)
+      ?.folderId,
+    root.id,
+  );
+
+  const moved = await fetch(
+    `${baseUrl}/api/v1/messages/${favoriteMessageId}/favorite`,
+    {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ folderId: child.id }),
+    },
+  );
+  assert.equal(moved.status, 200);
+  const movedBack = await fetch(
+    `${baseUrl}/api/v1/messages/${favoriteMessageId}/favorite`,
+    {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ folderId: root.id }),
+    },
+  );
+  assert.equal(movedBack.status, 200);
+
+  const deletedChild = await fetch(
+    `${baseUrl}/api/v1/favorite-folders/${child.id}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${favoriteToken}` },
+    },
+  );
+  assert.equal(deletedChild.status, 204);
+  const afterChildDelete = await fetch(`${baseUrl}/api/v1/favorites`, {
+    headers,
+  });
+  const afterChildSnapshot = (await afterChildDelete.json()) as {
+    folders: { id: string }[];
+    items: { folderId: string; message: { id: string } }[];
+  };
+  assert.deepEqual(
+    afterChildSnapshot.folders.map((folder) => folder.id),
+    [root.id],
+  );
+  assert.deepEqual(
+    afterChildSnapshot.items.map((item) => item.message.id),
+    [favoriteMessageId],
+  );
+
+  const cleared = await fetch(`${baseUrl}/api/v1/messages`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${favoriteToken}` },
+  });
+  assert.equal(cleared.status, 204);
+  const history = await fetch(`${baseUrl}/api/v1/messages`, {
+    headers: { Authorization: `Bearer ${favoriteToken}` },
+  });
+  const historyBody = (await history.json()) as {
+    items: { id: string }[];
+  };
+  assert.deepEqual(
+    historyBody.items.map((message) => message.id),
+    [favoriteMessageId],
+  );
+  const preservedFile = await fetch(`${baseUrl}/api/v1/files/${uploadId}`, {
+    headers: { Authorization: `Bearer ${favoriteToken}` },
+  });
+  assert.equal(preservedFile.status, 200);
+
+  const deletedMessage = await fetch(
+    `${baseUrl}/api/v1/messages/${favoriteMessageId}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${favoriteToken}` },
+    },
+  );
+  assert.equal(deletedMessage.status, 204);
+  const emptyFavorites = await fetch(`${baseUrl}/api/v1/favorites`, {
+    headers: { Authorization: `Bearer ${favoriteToken}` },
+  });
+  assert.deepEqual(
+    ((await emptyFavorites.json()) as { items: unknown[] }).items,
+    [],
+  );
+  const deletedFile = await fetch(`${baseUrl}/api/v1/files/${uploadId}`, {
+    headers: { Authorization: `Bearer ${favoriteToken}` },
+  });
+  assert.equal(deletedFile.status, 404);
+
+  const deletedRoot = await fetch(
+    `${baseUrl}/api/v1/favorite-folders/${root.id}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${favoriteToken}` },
+    },
+  );
+  assert.equal(deletedRoot.status, 204);
+
+  const defaultMessageId = randomUUID();
+  assert.equal(
+    (
+      await fetch(`${baseUrl}/api/v1/messages`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          id: defaultMessageId,
+          text: "默认收藏",
+          attachmentIds: [],
+        }),
+      })
+    ).status,
+    201,
+  );
+  const defaultFavorite = await fetch(
+    `${baseUrl}/api/v1/messages/${defaultMessageId}/favorite`,
+    {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({}),
+    },
+  );
+  assert.equal(defaultFavorite.status, 200);
+  assert.equal(
+    ((await defaultFavorite.json()) as { folderId: string }).folderId,
+    "00000000-0000-4000-8000-000000000001",
+  );
+  const deleteDefaultMessage = await fetch(
+    `${baseUrl}/api/v1/messages/${defaultMessageId}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${favoriteToken}` },
+    },
+  );
+  assert.equal(deleteDefaultMessage.status, 204);
 });
 
 test("clears all messages and files without deleting the account or session", async () => {
@@ -649,5 +906,398 @@ test("clears all messages and files without deleting the account or session", as
     headers: { Authorization: `Bearer ${clearToken}` },
   });
   assert.equal(session.status, 200);
+});
+
+test("registers account devices and exposes their online state", async () => {
+  const db = openDatabase(dataDir);
+  await setAccount(db, "owner", "test-password");
+  const senderId = randomUUID();
+  const receiverId = randomUUID();
+  const senderToken = createSession(db, 30, {
+    deviceId: senderId,
+    deviceName: "Test Mac",
+    platform: "macos",
+  });
+  const receiverToken = createSession(db, 30, {
+    deviceId: receiverId,
+    deviceName: "Test Phone",
+    platform: "ios",
+  });
+  db.close();
+  const senderHeaders = {
+    Authorization: `Bearer ${senderToken}`,
+    "Content-Type": "application/json",
+  };
+  const receiverHeaders = {
+    Authorization: `Bearer ${receiverToken}`,
+    "Content-Type": "application/json",
+  };
+  const publicKey = Buffer.alloc(32, 7).toString("base64url");
+  const registered = await fetch(`${baseUrl}/api/v1/devices/self`, {
+    method: "PUT",
+    headers: senderHeaders,
+    body: JSON.stringify({
+      deviceId: senderId,
+      name: "Test Mac",
+      platform: "macos",
+      publicKey,
+      keyGeneration: 1,
+    }),
+  });
+  assert.equal(registered.status, 200);
+  assert.equal(
+    (
+      await fetch(`${baseUrl}/api/v1/devices/self`, {
+        method: "PUT",
+        headers: receiverHeaders,
+        body: JSON.stringify({
+          deviceId: receiverId,
+          name: "Test Phone",
+          platform: "ios",
+          publicKey: Buffer.alloc(32, 8).toString("base64url"),
+          keyGeneration: 1,
+        }),
+      })
+    ).status,
+    200,
+  );
+  const invalid = await fetch(`${baseUrl}/api/v1/devices/self`, {
+    method: "PUT",
+    headers: senderHeaders,
+    body: JSON.stringify({
+      deviceId: randomUUID(),
+      publicKey,
+      keyGeneration: 1,
+    }),
+  });
+  assert.equal(invalid.status, 403);
+  const response = await fetch(`${baseUrl}/api/v1/devices`, {
+    headers: senderHeaders,
+  });
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    items: {
+      id: string;
+      current: boolean;
+      online: boolean;
+      publicKey: string | null;
+    }[];
+  };
+  assert.equal(body.items.length, 2);
+  const sender = body.items.find((item) => item.id === senderId);
+  assert.equal(sender?.current, true);
+  assert.equal(sender?.online, false);
+  assert.equal(sender?.publicKey, publicKey);
+});
+
+test("creates, updates, searches and deletes direct transfer metadata", async () => {
+  const db = openDatabase(dataDir);
+  await setAccount(db, "owner", "test-password");
+  const senderId = randomUUID();
+  const receiverId = randomUUID();
+  const senderToken = createSession(db, 30, {
+    deviceId: senderId,
+    deviceName: "Direct Mac",
+    platform: "macos",
+  });
+  const receiverToken = createSession(db, 30, {
+    deviceId: receiverId,
+    deviceName: "Direct Phone",
+    platform: "ios",
+  });
+  db.close();
+  const headersFor = (value: string) => ({
+    Authorization: `Bearer ${value}`,
+    "Content-Type": "application/json",
+  });
+  const headers = headersFor(senderToken);
+  const receiverHeaders = headersFor(receiverToken);
+  for (const [deviceId, name, platform] of [
+    [senderId, "Direct Mac", "macos"],
+    [receiverId, "Direct Phone", "ios"],
+  ] as const) {
+    const registered = await fetch(`${baseUrl}/api/v1/devices/self`, {
+      method: "PUT",
+      headers: deviceId === senderId ? headers : receiverHeaders,
+      body: JSON.stringify({
+        deviceId,
+        name,
+        platform,
+        publicKey: Buffer.alloc(32, deviceId === senderId ? 1 : 2).toString(
+          "base64url",
+        ),
+        keyGeneration: 1,
+      }),
+    });
+    assert.equal(registered.status, 200);
+  }
+  const transferId = randomUUID();
+  const fileId = randomUUID();
+  const file = {
+    id: fileId,
+    name: "局域网报告.pdf",
+    mime: "application/pdf",
+    size: 12,
+    sha256: "a".repeat(64),
+  };
+  const create = () =>
+    fetch(`${baseUrl}/api/v1/direct-transfers`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        transferId,
+        recipientDeviceId: receiverId,
+        status: "waiting",
+        text: "局域网文字消息",
+        files: [file],
+      }),
+    });
+  const createdResponse = await create();
+  assert.equal(createdResponse.status, 201);
+  const created = (await createdResponse.json()) as {
+    id: string;
+    kind: string;
+    directTransfer: {
+      status: string;
+      sender: { id: string };
+      recipient: { id: string };
+      text: string;
+      files: { name: string }[];
+    };
+  };
+  assert.equal(created.kind, "lan_transfer");
+  assert.equal(created.directTransfer.sender.id, senderId);
+  assert.equal(created.directTransfer.recipient.id, receiverId);
+  assert.equal(created.directTransfer.text, "局域网文字消息");
+  assert.equal(created.directTransfer.files[0].name, file.name);
+  assert.equal((await create()).status, 200);
+  const textOnly = await fetch(`${baseUrl}/api/v1/direct-transfers`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      transferId: randomUUID(),
+      recipientDeviceId: receiverId,
+      status: "waiting",
+      text: "仅文字",
+      files: [],
+    }),
+  });
+  assert.equal(textOnly.status, 201);
+  const forbidden = await fetch(
+    `${baseUrl}/api/v1/direct-transfers/${transferId}`,
+    {
+      method: "PATCH",
+      headers: receiverHeaders,
+      body: JSON.stringify({ status: "transferring" }),
+    },
+  );
+  assert.equal(forbidden.status, 403);
+
+  const transferring = await fetch(
+    `${baseUrl}/api/v1/direct-transfers/${transferId}`,
+    {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ status: "transferring" }),
+    },
+  );
+  assert.equal(transferring.status, 200);
+  const verifying = await fetch(
+    `${baseUrl}/api/v1/direct-transfers/${transferId}`,
+    {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ status: "verifying" }),
+    },
+  );
+  assert.equal(verifying.status, 200);
+  const completed = await fetch(
+    `${baseUrl}/api/v1/direct-transfers/${transferId}`,
+    {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ status: "completed" }),
+    },
+  );
+  assert.equal(completed.status, 200);
+  assert.equal(
+    ((await completed.json()) as { directTransfer: { status: string } })
+      .directTransfer.status,
+    "completed",
+  );
+  const invalid = await fetch(
+    `${baseUrl}/api/v1/direct-transfers/${transferId}`,
+    {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ status: "failed" }),
+    },
+  );
+  assert.equal(invalid.status, 409);
+
+  const search = await fetch(
+    `${baseUrl}/api/v1/messages?q=${encodeURIComponent("局域网报告")}`,
+    { headers },
+  );
+  assert.equal(search.status, 200);
+  const searchBody = (await search.json()) as {
+    items: { id: string; kind: string }[];
+  };
+  assert.equal(searchBody.items[0].id, transferId);
+  assert.equal(searchBody.items[0].kind, "lan_transfer");
+
+  const deleted = await fetch(`${baseUrl}/api/v1/messages/${transferId}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${senderToken}` },
+  });
+  assert.equal(deleted.status, 204);
+  const missing = await fetch(`${baseUrl}/api/v1/messages?q=${encodeURIComponent("局域网报告")}`, {
+    headers,
+  });
+  assert.deepEqual(
+    ((await missing.json()) as { items: unknown[] }).items,
+    [],
+  );
+});
+
+test("favoriting a completed direct transfer uploads and converts it to a shared message", async () => {
+  const db = openDatabase(dataDir);
+  await setAccount(db, "owner", "test-password");
+  const senderId = randomUUID();
+  const senderToken = createSession(db, 30, {
+    deviceId: senderId,
+    deviceName: "Archive Mac",
+    platform: "macos",
+  });
+  const recipientId = randomUUID();
+  const recipientToken = createSession(db, 30, {
+    deviceId: recipientId,
+    deviceName: "Archive Phone",
+    platform: "ios",
+  });
+  db.close();
+  const transferId = randomUUID();
+  const fileId = randomUUID();
+  const senderHeaders = { Authorization: `Bearer ${senderToken}` };
+  const headers = {
+    ...senderHeaders,
+    "Content-Type": "application/json",
+  };
+  const registered = await fetch(`${baseUrl}/api/v1/devices/self`, {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({
+      deviceId: senderId,
+      name: "Archive Mac",
+      platform: "macos",
+      publicKey: Buffer.alloc(32, 7).toString("base64url"),
+      keyGeneration: 1,
+    }),
+  });
+  assert.equal(registered.status, 200);
+  const recipientRegistered = await fetch(`${baseUrl}/api/v1/devices/self`, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${recipientToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      deviceId: recipientId,
+      name: "Archive Phone",
+      platform: "ios",
+      publicKey: Buffer.alloc(32, 8).toString("base64url"),
+      keyGeneration: 1,
+    }),
+  });
+  assert.equal(recipientRegistered.status, 200);
+  const create = await fetch(`${baseUrl}/api/v1/direct-transfers`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      transferId,
+      recipientDeviceId: recipientId,
+      status: "waiting",
+      text: "永久收藏的直传文件",
+      files: [
+        {
+          id: fileId,
+          name: "favorite-transfer.png",
+          mime: "image/png",
+          size: PNG.length,
+          sha256: createHash("sha256").update(PNG).digest("hex"),
+        },
+      ],
+    }),
+  });
+  if (create.status !== 201) {
+    assert.fail(`direct transfer create failed: ${create.status} ${await create.text()}`);
+  }
+  await create.arrayBuffer();
+
+  for (const status of ["transferring", "verifying", "completed"]) {
+    const updated = await fetch(
+      `${baseUrl}/api/v1/direct-transfers/${transferId}`,
+      {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ status }),
+      },
+    );
+    assert.equal(updated.status, 200);
+    await updated.arrayBuffer();
+  }
+  const uploaded = await uploadWithToken(
+    fileId,
+    senderToken,
+    PNG,
+    "favorite-transfer.png",
+  );
+  assert.equal(uploaded.status, 201);
+  await uploaded.arrayBuffer();
+
+  const favorite = await fetch(
+    `${baseUrl}/api/v1/messages/${transferId}/favorite`,
+    {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ attachmentIds: [fileId] }),
+    },
+  );
+  assert.equal(favorite.status, 200);
+  const favoriteBody = (await favorite.json()) as {
+    message: {
+      id: string;
+      kind: string;
+      text: string;
+      attachments: { id: string; name: string }[];
+      directTransfer?: unknown;
+    };
+  };
+  assert.equal(favoriteBody.message.id, transferId);
+  assert.equal(favoriteBody.message.kind, "shared");
+  assert.equal(favoriteBody.message.text, "永久收藏的直传文件");
+  assert.equal(favoriteBody.message.attachments[0].id, fileId);
+  assert.equal(favoriteBody.message.attachments[0].name, "favorite-transfer.png");
+  assert.equal(favoriteBody.message.directTransfer, undefined);
+
+  const favorites = await fetch(`${baseUrl}/api/v1/favorites`, {
+    headers: senderHeaders,
+  });
+  const favoriteSnapshot = (await favorites.json()) as {
+    items: {
+      message: { id: string; kind: string; attachments: { id: string }[] };
+    }[];
+  };
+  const archived = favoriteSnapshot.items.find(
+    (item) => item.message.id === transferId,
+  );
+  assert.equal(archived?.message.kind, "shared");
+  assert.equal(archived?.message.attachments[0].id, fileId);
+
+  const download = await fetch(`${baseUrl}/api/v1/files/${fileId}`, {
+    headers: senderHeaders,
+  });
+  assert.equal(download.status, 200);
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), PNG);
 });
 
