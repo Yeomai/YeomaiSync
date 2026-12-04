@@ -680,6 +680,18 @@ class SyncController extends Notifier<SyncState> {
         },
       );
       unawaited(_flushQueuedDirectMetadata());
+      final directPaths = Map<String, String>.of(state.directFilePaths);
+      for (final file in preparedFiles) {
+        try {
+          final path = await _attachments.directTransferFilePath(file);
+          if (path != null) directPaths[file.id] = path;
+        } catch (error) {
+          debugPrint('Failed to remember sent direct file ${file.id}: $error');
+        }
+      }
+      if (!_disposed) {
+        state = state.copyWith(directFilePaths: directPaths);
+      }
       state = state.copyWith(directTransferProgress: 1);
       unawaited(
         Future<void>.delayed(const Duration(seconds: 2), () {
