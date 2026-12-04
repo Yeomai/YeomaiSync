@@ -10,7 +10,7 @@ import '../api/api_client.dart';
 import '../model/direct_transfer.dart';
 import '../model/message.dart';
 
-const _macFileChannel = MethodChannel('site.yeomai.yeomaiSync/files');
+const _fileChannel = MethodChannel('site.yeomai.yeomaiSync/files');
 
 String _safeName(Attachment attachment) {
   return attachment.name.replaceAll(RegExp(r'[\\/:*?"<>|\u0000-\u001f]'), '_');
@@ -111,9 +111,32 @@ Future<void> _openWithSystem(String path, String mime) async {
     await _invokeMacFileAction('openFile', path, '系统无法打开该文件');
     return;
   }
-  final result = await OpenFilex.open(path, type: mime);
-  if (result.type == ResultType.done) return;
-  throw ApiException(result.message.isEmpty ? '系统无法打开该文件' : result.message);
+  var failureMessage = '系统无法打开该文件';
+  try {
+    final result = await OpenFilex.open(path, type: mime);
+    if (result.type == ResultType.done) return;
+    if (result.message.isNotEmpty) failureMessage = result.message;
+  } on PlatformException {
+    // Android falls back to sharing when no app can open the file directly.
+  }
+  if (defaultTargetPlatform == TargetPlatform.android) {
+    await _shareWithSystem(path, mime);
+    return;
+  }
+  throw ApiException(failureMessage);
+}
+
+Future<void> _shareWithSystem(String path, String mime) async {
+  try {
+    final shared = await _fileChannel.invokeMethod<bool>('shareFile', {
+      'path': path,
+      'mime': mime,
+    });
+    if (shared == true) return;
+  } on PlatformException catch (error) {
+    throw ApiException(error.message ?? '无法分享文件', code: error.code);
+  }
+  throw const ApiException('当前系统不支持分享文件');
 }
 
 Future<void> _revealInFileManager(String path) async {
@@ -132,7 +155,7 @@ Future<void> _invokeMacFileAction(
   String fallbackMessage,
 ) async {
   try {
-    final opened = await _macFileChannel.invokeMethod<bool>(method, {
+    final opened = await _fileChannel.invokeMethod<bool>(method, {
       'path': path,
     });
     if (opened == true) return;
