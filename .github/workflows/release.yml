@@ -236,9 +236,20 @@ jobs:
           ditto \
             build/ios/iphoneos/Runner.app \
             "$payload/Payload/Runner.app"
-          ditto -c -k --sequesterRsrc --keepParent \
+          ditto -c -k --keepParent \
             "$payload/Payload" \
             "../artifacts/YeomaiSync-${APP_VERSION}-ios-unsigned.ipa"
+          ipa="../artifacts/YeomaiSync-${APP_VERSION}-ios-unsigned.ipa"
+          entries="$(unzip -Z1 "$ipa")"
+          grep -qx 'Payload/Runner.app/Info.plist' <<< "$entries"
+          if grep -Eq '^(__MACOSX/|Payload/Runner.app/(_CodeSignature/|embedded.mobileprovision$))' <<< "$entries"; then
+            echo "IPA contains signing metadata or macOS resource forks" >&2
+            exit 1
+          fi
+          if codesign -dv "build/ios/iphoneos/Runner.app" >/dev/null 2>&1; then
+            echo "Expected an unsigned Runner.app" >&2
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: ios
