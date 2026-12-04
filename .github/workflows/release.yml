@@ -65,7 +65,7 @@ jobs:
           flutter test
 
   android:
-    name: Android APK
+    name: Android APKs
     needs: [version, quality]
     runs-on: ubuntu-latest
     env:
@@ -85,14 +85,16 @@ jobs:
         working-directory: app
         run: |
           flutter pub get
-          flutter build apk --release
+          flutter build apk --release --split-per-abi
           mkdir -p ../artifacts
-          cp build/app/outputs/flutter-apk/app-release.apk \
-            "../artifacts/YeomaiSync-${APP_VERSION}-android.apk"
+          for abi in armeabi-v7a arm64-v8a x86_64; do
+            cp "build/app/outputs/flutter-apk/app-${abi}-release.apk" \
+              "../artifacts/YeomaiSync-${APP_VERSION}-android-${abi}.apk"
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: android
-          path: artifacts/YeomaiSync-*-android.apk
+          path: artifacts/YeomaiSync-*-android-*.apk
           if-no-files-found: error
 
   windows:
@@ -265,6 +267,14 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+      - name: Remove legacy universal Android APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ needs.version.outputs.app }}
+        run: |
+          gh release delete-asset "v${APP_VERSION}" \
+            "YeomaiSync-${APP_VERSION}-android.apk" \
+            --yes >/dev/null 2>&1 || true
       - name: Publish v${{ needs.version.outputs.app }}
         uses: softprops/action-gh-release@v3
         with:
@@ -276,7 +286,7 @@ jobs:
             Release packages:
             - Windows x64 installer
             - macOS DMG
-            - Android APK (debug-signed)
+            - Android APKs split by ABI (debug-signed; arm64-v8a recommended)
             - iOS unsigned IPA
             - Server deployment bundle (Linux x64, Node.js 24, includes Web client)
 
