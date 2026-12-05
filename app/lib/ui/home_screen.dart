@@ -11,6 +11,7 @@ import '../model/message.dart';
 import '../model/picked_file.dart';
 import '../model/pending_message.dart';
 import '../platform/clipboard_files.dart';
+import '../platform/dropped_files.dart';
 import '../platform/external_links.dart';
 import '../sync/sync_controller.dart';
 import 'startup_controller.dart';
@@ -184,6 +185,37 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     } catch (error) {
       debugPrint('Failed to pick files: $error');
       if (mounted) _showError('无法打开文件选择器，请稍后重试');
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
+
+  Future<void> _addDroppedFiles(List<String> paths) async {
+    if (_picking || _sendingDirect || paths.isEmpty) return;
+    setState(() => _picking = true);
+    try {
+      final files = await readDroppedFiles(paths);
+      if (!mounted) return;
+      final skipped = files.where((file) => file.size == 0).toList();
+      final selectedPaths = _selectedFiles
+          .map((file) => file.path)
+          .whereType<String>()
+          .toSet();
+      setState(() {
+        _selectedFiles.addAll(
+          files.where(
+            (file) =>
+                file.size > 0 &&
+                (file.path == null || !selectedPaths.contains(file.path)),
+          ),
+        );
+      });
+      if (skipped.isNotEmpty) {
+        _showError(skippedZeroByteMessage(skipped.map((file) => file.name)));
+      }
+    } catch (error) {
+      debugPrint('Failed to read dropped files: $error');
+      if (mounted) _showError('无法读取拖入的文件');
     } finally {
       if (mounted) setState(() => _picking = false);
     }
@@ -552,6 +584,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   sending: _sendingDirect,
                   online: state.online,
                   onPickFiles: _chooseFiles,
+                  onDropFiles: _addDroppedFiles,
                   onRemoveFile: (file) =>
                       setState(() => _selectedFiles.remove(file)),
                   onSend: _send,

@@ -377,6 +377,7 @@ void main() {
             sending: false,
             online: true,
             onPickFiles: () {},
+            onDropFiles: (_) {},
             onRemoveFile: (_) {},
             onSend: () => sends++,
           ),
