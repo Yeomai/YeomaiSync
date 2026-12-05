@@ -1,3 +1,4 @@
+import 'package:desktop_drop/desktop_drop.dart' as desktop_drop;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -394,5 +395,46 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
     expect(controller.text, '第一行\n');
     expect(sends, 1);
+  });
+
+  testWidgets('Windows composer accepts dropped files', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final controller = TextEditingController();
+    final focusNode = FocusNode();
+    addTearDown(controller.dispose);
+    addTearDown(focusNode.dispose);
+    List<String>? droppedPaths;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MessageComposer(
+            controller: controller,
+            focusNode: focusNode,
+            files: const [],
+            picking: false,
+            sending: false,
+            online: true,
+            onPickFiles: () {},
+            onDropFiles: (paths) => droppedPaths = paths,
+            onRemoveFile: (_) {},
+            onSend: () {},
+          ),
+        ),
+      ),
+    );
+
+    final target = tester.widget<desktop_drop.DropTarget>(
+      find.byType(desktop_drop.DropTarget),
+    );
+    target.onDragDone!(
+      desktop_drop.DropDoneDetails(
+        files: [desktop_drop.DropItemFile(r'C:\Users\test\notes.txt')],
+        localPosition: Offset.zero,
+        globalPosition: Offset.zero,
+      ),
+    );
+
+    expect(droppedPaths, [r'C:\Users\test\notes.txt']);
   });
 }

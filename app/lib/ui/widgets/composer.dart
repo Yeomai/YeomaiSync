@@ -1,7 +1,7 @@
+import 'package:desktop_drop/desktop_drop.dart' as desktop_drop;
 import 'package:flutter/foundation.dart';
-import 'package:material_ui/material_ui.dart';
-import 'package:nativeapi_flutter/nativeapi_flutter.dart' show DropRegion;
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../model/picked_file.dart';
 import '../ui_helpers.dart';
@@ -39,13 +39,16 @@ class MessageComposer extends StatelessWidget {
     if (!kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.macOS ||
             defaultTargetPlatform == TargetPlatform.windows ||
-            defaultTargetPlatform == TargetPlatform.linux) &&
-        DropRegion.isSupported) {
-      editor = DropRegion(
-        onDropped: (details) {
-          if (details.filePaths.isNotEmpty) {
-            onDropFiles(details.filePaths);
-          }
+            defaultTargetPlatform == TargetPlatform.linux)) {
+      editor = desktop_drop.DropTarget(
+        enable: !sending,
+        onDragDone: (details) {
+          final paths = details.files
+              .whereType<desktop_drop.DropItemFile>()
+              .map((item) => item.path)
+              .where((path) => path.isNotEmpty)
+              .toList(growable: false);
+          if (paths.isNotEmpty) onDropFiles(paths);
         },
         child: editor,
       );
