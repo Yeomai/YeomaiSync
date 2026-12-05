@@ -4,6 +4,8 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val androidCiKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+
 android {
     namespace = "site.yeomai.yeomai_sync"
     compileSdk = 37
@@ -29,11 +31,27 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (androidCiKeystorePath != null) {
+            create("ci") {
+                storeFile = file(androidCiKeystorePath)
+                storePassword = "androidtest123"
+                keyAlias = "androidtest"
+                keyPassword = "androidtest123"
+                storeType = "PKCS12"
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // CI uses a persistent test-signing key. Local builds keep the debug fallback.
+            signingConfig =
+                if (androidCiKeystorePath != null) {
+                    signingConfigs.getByName("ci")
+                } else {
+                    signingConfigs.getByName("debug")
+                }
         }
     }
 }
