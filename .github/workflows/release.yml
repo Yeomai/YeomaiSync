@@ -103,6 +103,11 @@ jobs:
           test -f "$file_picker_gradle"
           sed -i "s/jvmTarget = '1.8'/jvmTarget = '11'/" "$file_picker_gradle"
           grep -F "jvmTarget = '11'" "$file_picker_gradle"
+          # Its AndroidX dependencies require API 33+, but the locked module targets API 31.
+          super_native_extensions_gradle="$HOME/.pub-cache/hosted/pub.dev/super_native_extensions-0.9.1/android/build.gradle"
+          test -f "$super_native_extensions_gradle"
+          sed -i "s/compileSdkVersion 31/compileSdkVersion 36/" "$super_native_extensions_gradle"
+          grep -F "compileSdkVersion 36" "$super_native_extensions_gradle"
           flutter build apk --release --split-per-abi
           mkdir -p ../artifacts
           for abi in armeabi-v7a arm64-v8a x86_64; do
