@@ -77,33 +77,57 @@ jobs:
               if "project.exec {" not in source:
                   assert source.count("project.providers.exec {") == 2, path
                   assert source.count(".result.get()") == 2, path
-                  continue
+                  result = source
+              else:
+                  lines = source.splitlines(keepends=True)
+                  output = []
+                  index = 0
+                  patched = 0
+                  while index < len(lines):
+                      if "project.exec {" not in lines[index]:
+                          output.append(lines[index])
+                          index += 1
+                          continue
 
-              lines = source.splitlines(keepends=True)
-              output = []
-              index = 0
-              patched = 0
-              while index < len(lines):
-                  if "project.exec {" not in lines[index]:
-                      output.append(lines[index])
+                      block = [lines[index]]
+                      depth = lines[index].count("{") - lines[index].count("}")
                       index += 1
-                      continue
+                      while depth > 0 and index < len(lines):
+                          block.append(lines[index])
+                          depth += lines[index].count("{") - lines[index].count("}")
+                          index += 1
+                      assert depth == 0, path
+                      block[0] = block[0].replace("project.exec {", "project.providers.exec {")
+                      block[-1] = block[-1].rstrip("\n") + ".result.get()\n"
+                      output.extend(block)
+                      patched += 1
 
-                  block = [lines[index]]
-                  depth = lines[index].count("{") - lines[index].count("}")
-                  index += 1
-                  while depth > 0 and index < len(lines):
-                      block.append(lines[index])
-                      depth += lines[index].count("{") - lines[index].count("}")
-                      index += 1
-                  assert depth == 0, path
-                  block[0] = block[0].replace("project.exec {", "project.providers.exec {")
-                  block[-1] = block[-1].rstrip("\n") + ".result.get()\n"
-                  output.extend(block)
-                  patched += 1
+                  assert patched == 2, (path, patched)
+                  result = "".join(output)
 
-              assert patched == 2, (path, patched)
-              path.write_text("".join(output))
+              replacements = (
+                  ("commandLine 'chmod', '+x', path", "commandLine 'chmod', '+x', path.toString()"),
+                  ("executable path", "executable path.toString()"),
+                  (
+                      'environment "CARGOKIT_ROOT_PROJECT_DIR", rootProjectDir',
+                      'environment "CARGOKIT_ROOT_PROJECT_DIR", rootProjectDir.toString()',
+                  ),
+                  (
+                      'environment "CARGOKIT_MANIFEST_DIR", manifestDir',
+                      'environment "CARGOKIT_MANIFEST_DIR", manifestDir.toString()',
+                  ),
+                  (
+                      'environment "CARGOKIT_SDK_DIR", sdkDirectory',
+                      'environment "CARGOKIT_SDK_DIR", sdkDirectory.toString()',
+                  ),
+              )
+              for old, new in replacements:
+                  if new not in result:
+                      assert old in result, (path, old)
+                      result = result.replace(old, new)
+              for _, new in replacements:
+                  assert new in result, (path, new)
+              path.write_text(result)
           PY
           flutter build apk --release --split-per-abi
           mkdir -p ../artifacts
