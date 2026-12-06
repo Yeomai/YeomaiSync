@@ -11,8 +11,10 @@ import '../model/message.dart';
 import '../model/picked_file.dart';
 import '../model/pending_message.dart';
 import '../platform/clipboard_files.dart';
+import '../platform/clipboard_text.dart';
 import '../platform/dropped_files.dart';
 import '../platform/external_links.dart';
+import '../platform/windows_file_drop.dart';
 import '../sync/sync_controller.dart';
 import 'startup_controller.dart';
 import 'theme_controller.dart';
@@ -50,6 +52,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     super.initState();
     _inputFocus = FocusNode(debugLabel: 'message-input');
     HardwareKeyboard.instance.addHandler(_handleHardwareKey);
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      WindowsFileDrop.listen(_addDroppedFiles);
+    }
     WidgetsBinding.instance.addObserver(this);
     _scroll.addListener(_onScroll);
   }
@@ -58,6 +63,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      WindowsFileDrop.listen(null);
+    }
     _scroll.dispose();
     _text.dispose();
     _inputFocus.dispose();
@@ -84,34 +92,75 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         (HardwareKeyboard.instance.isMetaPressed ||
             HardwareKeyboard.instance.isControlPressed) &&
         _inputFocus.hasFocus) {
-      unawaited(_pasteClipboard(_text.value));
+      unawaited(_pasteClipboard());
       return true;
     }
     return false;
   }
 
-  Future<void> _pasteClipboard(TextEditingValue before) async {
+  Future<void> _pasteClipboard() async {
     if (_pasting) return;
     setState(() => _pasting = true);
-    try {
-      final files = await readClipboardFiles();
-      if (!mounted) return;
-      if (files.isNotEmpty) {
-        _text.value = before;
-        final skipped = files.where((file) => file.size == 0).toList();
-        if (skipped.isNotEmpty) {
-          _showError(skippedZeroByteMessage(skipped.map((file) => file.name)));
+    var handled = false;
+    Object? lastError;
+    if (kIsWeb) {
+      try {
+        final text = await _readClipboardText();
+        if (!mounted) return;
+        if (text != null && text.isNotEmpty) {
+          _text.value = insertTextAtSelection(_text.value, text);
+          handled = true;
         }
-        setState(() {
-          _selectedFiles.addAll(files.where((file) => file.size > 0));
-        });
-        return;
+      } catch (error) {
+        lastError = error;
+        debugPrint('Failed to read clipboard text: $error');
       }
-    } catch (_) {
-      if (mounted) _showError('无法读取剪贴板中的文件或图片');
-    } finally {
-      if (mounted) setState(() => _pasting = false);
     }
+
+    if (!handled) {
+      try {
+        final files = await readClipboardFiles();
+        if (!mounted) return;
+        if (files.isNotEmpty) {
+          final skipped = files.where((file) => file.size == 0).toList();
+          if (skipped.isNotEmpty) {
+            _showError(
+              skippedZeroByteMessage(skipped.map((file) => file.name)),
+            );
+          }
+          setState(() {
+            _selectedFiles.addAll(files.where((file) => file.size > 0));
+          });
+          handled = true;
+        }
+      } catch (error) {
+        lastError = error;
+        debugPrint('Failed to read clipboard files: $error');
+      }
+    }
+
+    if (!handled && !kIsWeb) {
+      try {
+        final text = await _readClipboardText();
+        if (!mounted) return;
+        if (text != null && text.isNotEmpty) {
+          _text.value = insertTextAtSelection(_text.value, text);
+          handled = true;
+        }
+      } catch (error) {
+        lastError = error;
+        debugPrint('Failed to read clipboard text: $error');
+      }
+    }
+
+    if (!handled && lastError != null && mounted) {
+      _showError('无法读取剪贴板内容');
+    }
+    if (mounted) setState(() => _pasting = false);
+  }
+
+  Future<String?> _readClipboardText() async {
+    return readClipboardText();
   }
 
   Future<void> _chooseFiles() async {

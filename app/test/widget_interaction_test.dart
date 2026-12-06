@@ -7,14 +7,29 @@ import 'package:yeomai_sync/model/device_presence.dart';
 import 'package:yeomai_sync/model/direct_transfer.dart';
 import 'package:yeomai_sync/model/message.dart';
 import 'package:yeomai_sync/platform/external_links.dart';
+import 'package:yeomai_sync/platform/windows_file_drop.dart';
 import 'package:yeomai_sync/sync/sync_controller.dart';
 import 'package:yeomai_sync/ui/theme.dart';
+import 'package:yeomai_sync/ui/ui_helpers.dart';
 import 'package:yeomai_sync/ui/widgets/home_header.dart';
 import 'package:yeomai_sync/ui/widgets/lan_targets_bar.dart';
 import 'package:yeomai_sync/ui/widgets/message_card.dart';
 import 'package:yeomai_sync/ui/widgets/composer.dart';
 
 void main() {
+  test('pasted text replaces the current selection', () {
+    final value = insertTextAtSelection(
+      const TextEditingValue(
+        text: 'hello world',
+        selection: TextSelection(baseOffset: 6, extentOffset: 11),
+      ),
+      'paste',
+    );
+
+    expect(value.text, 'hello paste');
+    expect(value.selection, const TextSelection.collapsed(offset: 11));
+  });
+
   test('release page targets the public GitHub releases', () {
     expect(
       releasePageUri.toString(),
@@ -427,6 +442,14 @@ void main() {
     final target = tester.widget<desktop_drop.DropTarget>(
       find.byType(desktop_drop.DropTarget),
     );
+    target.onDragEntered!(
+      desktop_drop.DropEventDetails(
+        localPosition: Offset.zero,
+        globalPosition: Offset.zero,
+      ),
+    );
+    await tester.pump();
+    expect(find.text('松开以添加文件'), findsOneWidget);
     target.onDragDone!(
       desktop_drop.DropDoneDetails(
         files: [desktop_drop.DropItemFile(r'C:\Users\test\notes.txt')],
@@ -436,5 +459,25 @@ void main() {
     );
 
     expect(droppedPaths, [r'C:\Users\test\notes.txt']);
+  });
+
+  testWidgets('Windows native file drop forwards paths', (tester) async {
+    final received = <String>[];
+    WindowsFileDrop.listen((paths) async => received.addAll(paths));
+    addTearDown(() => WindowsFileDrop.listen(null));
+
+    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .handlePlatformMessage(
+          'site.yeomai.yeomaiSync/windows_file_drop',
+          const StandardMethodCodec().encodeMethodCall(
+            const MethodCall('filesDropped', [
+              r'C:\Users\test\one.txt',
+              r'C:\Users\test\two.txt',
+            ]),
+          ),
+          (_) {},
+        );
+
+    expect(received, [r'C:\Users\test\one.txt', r'C:\Users\test\two.txt']);
   });
 }

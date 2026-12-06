@@ -3,12 +3,12 @@ import 'dart:math' as math;
 import 'dart:ui' show PathMetric;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../model/message.dart';
 import '../../model/direct_transfer.dart';
+import '../../platform/clipboard_text.dart';
 import '../../platform/local_file_image.dart';
 import '../ui_helpers.dart';
 import 'image_preview_dialog.dart';
@@ -528,7 +528,7 @@ class _TextCardState extends State<_TextCard> {
   }
 
   Future<void> _copy() async {
-    await Clipboard.setData(ClipboardData(text: widget.text));
+    await writeClipboardText(widget.text);
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()

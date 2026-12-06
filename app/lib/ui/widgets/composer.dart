@@ -35,23 +35,18 @@ class MessageComposer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    Widget editor = _buildEditor(context, scheme);
+    late final Widget editor;
     if (!kIsWeb &&
         (defaultTargetPlatform == TargetPlatform.macOS ||
             defaultTargetPlatform == TargetPlatform.windows ||
             defaultTargetPlatform == TargetPlatform.linux)) {
-      editor = desktop_drop.DropTarget(
-        enable: !sending,
-        onDragDone: (details) {
-          final paths = details.files
-              .whereType<desktop_drop.DropItemFile>()
-              .map((item) => item.path)
-              .where((path) => path.isNotEmpty)
-              .toList(growable: false);
-          if (paths.isNotEmpty) onDropFiles(paths);
-        },
-        child: editor,
+      editor = _DesktopDropEditor(
+        enabled: !sending,
+        onDropFiles: onDropFiles,
+        builder: (dragging) => _buildEditor(context, scheme, dragging),
       );
+    } else {
+      editor = _buildEditor(context, scheme, false);
     }
 
     return Container(
@@ -95,7 +90,7 @@ class MessageComposer extends StatelessWidget {
     );
   }
 
-  Widget _buildEditor(BuildContext context, ColorScheme scheme) {
+  Widget _buildEditor(BuildContext context, ColorScheme scheme, bool dragging) {
     void insertNewline() {
       final value = controller.value;
       final selection = value.selection;
@@ -117,9 +112,17 @@ class MessageComposer extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: scheme.surface,
+        color: dragging
+            ? Color.alphaBlend(
+                scheme.primary.withValues(alpha: 0.08),
+                scheme.surface,
+              )
+            : scheme.surface,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: scheme.outlineVariant),
+        border: Border.all(
+          color: dragging ? scheme.primary : scheme.outlineVariant,
+          width: dragging ? 2 : 1,
+        ),
         boxShadow: const [
           BoxShadow(
             color: Color(0x0A000000),
@@ -162,8 +165,8 @@ class MessageComposer extends StatelessWidget {
                 maxLines: 6,
                 keyboardType: TextInputType.multiline,
                 textInputAction: TextInputAction.newline,
-                decoration: const InputDecoration(
-                  hintText: '输入文字，或粘贴文件 / 图片',
+                decoration: InputDecoration(
+                  hintText: dragging ? '松开以添加文件' : '输入文字，或粘贴文件 / 图片',
                   filled: false,
                   border: InputBorder.none,
                   enabledBorder: InputBorder.none,
@@ -189,6 +192,51 @@ class MessageComposer extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _DesktopDropEditor extends StatefulWidget {
+  const _DesktopDropEditor({
+    required this.enabled,
+    required this.onDropFiles,
+    required this.builder,
+  });
+
+  final bool enabled;
+  final ValueChanged<List<String>> onDropFiles;
+  final Widget Function(bool dragging) builder;
+
+  @override
+  State<_DesktopDropEditor> createState() => _DesktopDropEditorState();
+}
+
+class _DesktopDropEditorState extends State<_DesktopDropEditor> {
+  bool _dragging = false;
+
+  void _setDragging(bool value) {
+    if (_dragging == value) return;
+    setState(() => _dragging = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return desktop_drop.DropTarget(
+      enable: widget.enabled,
+      onDragEntered: (_) => _setDragging(true),
+      onDragExited: (_) => _setDragging(false),
+      onDragDone: (details) {
+        _setDragging(false);
+        final paths = details.files
+            .whereType<desktop_drop.DropItemFile>()
+            .map((item) => item.path)
+            .where((path) => path.isNotEmpty)
+            .toList(growable: false);
+        if (paths.isEmpty) return;
+        debugPrint('Desktop file drop: ${paths.length} file(s)');
+        widget.onDropFiles(paths);
+      },
+      child: widget.builder(_dragging),
     );
   }
 }

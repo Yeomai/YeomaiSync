@@ -52,3 +52,32 @@ String shortFavoriteText(String text, {int maxCharacters = 5}) {
       ? '${String.fromCharCodes(runes.take(maxCharacters))}…'
       : compact;
 }
+
+TextEditingValue insertTextAtSelection(
+  TextEditingValue value,
+  String inserted,
+) {
+  final selection = value.selection;
+  if (!selection.isValid) {
+    return value.copyWith(
+      text: '${value.text}$inserted',
+      selection: TextSelection.collapsed(
+        offset: value.text.length + inserted.length,
+      ),
+      composing: TextRange.empty,
+    );
+  }
+
+  final text = value.text.replaceRange(
+    selection.start,
+    selection.end,
+    inserted,
+  );
+  return value.copyWith(
+    text: text,
+    selection: TextSelection.collapsed(
+      offset: selection.start + inserted.length,
+    ),
+    composing: TextRange.empty,
+  );
+}
