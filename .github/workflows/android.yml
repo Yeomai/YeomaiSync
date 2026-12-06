@@ -56,6 +56,11 @@ jobs:
         working-directory: app
         run: |
           flutter pub get
+          # AGP 9 compiles file_picker for Java 11, but the locked package targets Kotlin 1.8.
+          file_picker_gradle="$HOME/.pub-cache/hosted/pub.dev/file_picker-10.2.4/android/build.gradle"
+          test -f "$file_picker_gradle"
+          sed -i "s/jvmTarget = '1.8'/jvmTarget = '11'/" "$file_picker_gradle"
+          grep -F "jvmTarget = '11'" "$file_picker_gradle"
           flutter build apk --release --split-per-abi
           mkdir -p ../artifacts
           for abi in armeabi-v7a arm64-v8a x86_64; do
