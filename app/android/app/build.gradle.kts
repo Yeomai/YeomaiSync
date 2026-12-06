@@ -8,7 +8,9 @@ val androidCiKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
 
 android {
     namespace = "site.yeomai.yeomai_sync"
-    compileSdk = 37
+    // API 37 is installed as android-37.0, which CargoKit in
+    // irondash_engine_context 0.5.5 cannot parse. Keep Flutter's API 36 baseline.
+    compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -22,7 +24,7 @@ android {
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 26
-        targetSdk = 37
+        targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
         // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
