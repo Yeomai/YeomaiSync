@@ -1,9 +1,9 @@
 # YeomaiSync AI 交接文档
 
-> 交接日期：2026-12-03
-> 当前分支：`1.0.4`
+> 交接日期：2026-12-06
+> 当前分支：`main`
 > 应用版本：`1.0.5+5`
-> 当前 HEAD：`82eba8d`（`1.0.3` 双父合并到 `main`）
+> 当前 HEAD：`d6db127`
 
 本文是给下一位 AI 开发者的公开交接说明。项目功能、数据模型和运维步骤以
 [Readme.md](Readme.md) 为主，本文件重点说明当前真实代码状态、职责划分和容易
@@ -23,7 +23,7 @@ YeomaiSync 是一个单账号、单共享空间的跨设备同步工具：
 - 支持文字、任意类型文件、图片、视频附件；产品不包含内嵌视频播放器。
 - 图片可预览，其它附件只显示文件卡并下载原文件。
 - 支持离线待发送、自动重试、历史分页和全局删除。
-- 支持按消息文字或附件文件名搜索，结果可以继续分页加载。
+- 支持按消息文字、直传文字或附件文件名搜索，结果可以继续分页加载。
 - 支持从消息卡三点菜单收藏或取消收藏，并用星标标记已收藏消息。
 - 删除消息会级联删除收藏；“清理所有消息”会保留收藏消息及其附件。
 - 消息卡片文字支持鼠标拖选和系统快捷键复制，同时保留一键复制按钮。
@@ -31,47 +31,33 @@ YeomaiSync 是一个单账号、单共享空间的跨设备同步工具：
 - 支持登录设备管理、浅色/深色模式和青绿/蓝色两套配色。
 - 输入框支持 Cmd/Ctrl+V 直接粘贴文件和图片，不会把文件名重复写入输入框。
 - 支持账号设备在线检测、Bonjour 局域网发现和原生客户端点对点文件直传。
-- 局域网文件字节不经过服务器；共享时间线只同步直传元数据和状态。
+- 局域网直传支持文字、文件以及文字与文件混合发送；文件字节不经过服务器，
+  共享时间线只同步直传元数据和状态。
 
 当前只服务一个账号和一个共享消息时间线。不要按多租户 SaaS 假设修改数据模型。
 
 ## 2. 当前 Git 与验证状态
 
-当前分支关系：
-
-```text
-1.0.1
-1.0.2
-1.0.3 -> 7c371cf
-main  -> 82eba8d
-1.0.4 -> 82eba8d（当前分支）
-```
-
-`1.0.3` 已通过 `git merge --no-ff` 合入 `main`，合并提交
-`82eba8d` 保留了两个父提交。`1.0.4` 从合并后的 `main` 创建。
+截至本次交接，`main` 与 `origin/main` 指向同一提交，工作区应为干净状态。
+历史上的版本分支只用于追溯，不要根据旧交接中的分支图重新合并或改写历史。
 
 当前 `app/pubspec.yaml` 为 `1.0.5+5`。后续发布前由维护者决定是否继续更新
-构建号，不要自行修改版本策略。
+版本号和构建号，不要自行修改版本策略。
 
-用户的持续部署约定：
-
-- 每次完成 Web 或 macOS 客户端构建后，更新对应发布目标。
-- macOS 构建后使用空 entitlements 做 ad-hoc 签名并重启本机应用。
-- 服务端代码有改动时，一并上传 `server/dist` 并重启唯一 Node 进程。
-- 没有代码改动时，不为“部署”而重复重启线上服务。
-
-最近一次验证结果：
+最近一次本地与线上验证结果：
 
 - `flutter analyze`：通过。
-- `flutter test`：18 项通过。
+- `flutter test`：32 项通过。
 - `npm run build`：通过。
-- `npm test`：20 项通过。
-- Web Release 构建：通过。
-- macOS Release 构建：通过，并使用空 entitlements 做 ad-hoc 签名。
+- `npm test`：21 项通过。
+- Web Release（`--pwa-strategy=none`）：通过。
+- macOS Release：通过，并使用空 entitlements 做 ad-hoc 签名。
+- 线上 Web 产物与本地构建哈希一致，API 健康检查通过。
 - iOS、Android、Windows：本机没有完成当前版本的完整构建和真机验收。
 
-新增客户端测试位于 `app/test/widget_interaction_test.dart`，覆盖 Releases
-地址、关于菜单回调和消息卡文字选择区域。
+本次修复覆盖无本地路径的剪贴板/拖放附件、Web 普通文字粘贴和复制兼容、Windows
+原生文件拖放备用通道。新增回归测试位于
+`app/test/queue_store_io_test.dart` 和 `app/test/widget_interaction_test.dart`。
 
 ## 3. 服务端架构
 
@@ -88,11 +74,14 @@ server/test/server.test.ts API、上传、限流、幂等、搜索和 WebSocket 
 
 ### 3.2 数据模型
 
+数据库当前 `PRAGMA user_version = 5`。直传升级为旧消息新增
+`kind='shared'` 默认值，并新增设备公钥、直传尝试、直传文件和文字字段。
+
 ```text
 account               唯一账号、scrypt 哈希和盐
 sessions              SHA-256 Token 哈希、过期时间、设备信息
 uploads               原文件元数据、MIME、状态、SHA-256
-messages              客户端 UUID、自增 seq、文字、创建时间
+messages              客户端 UUID、自增 seq、文字、kind 和创建时间
 message_attachments   消息和附件的有序关系
 favorite_folders      支持父子嵌套的收藏文件夹
 message_favorites     消息与收藏文件夹的关系
@@ -122,6 +111,10 @@ direct_transfer_files 直传文件元数据和 SHA-256
   绕过登录限流。
 - 默认限制：单文件 50 MB、单消息附件 200 MB、登录 5 次/分钟。
 - 搜索关键词限制为 100 个字符，并拒绝空值和重复 `q` 参数。
+- 直传只接受公钥代次、Bonjour 签名和本地信任缓存均有效的同账号设备。
+- 直传使用独立 P-256 自签 TLS 证书并固定指纹，不向对端发送服务器 Token。
+- 直传文件清单校验时间戳、签名、数量、大小和 SHA-256；接收端先写 `.part`，
+  校验通过后才移动到最终目录。
 
 部署服务端时必须同时确认：
 
@@ -186,6 +179,7 @@ session.revoked
 
 - `messages.text`
 - 已附加到消息的 `uploads.original_name`
+- 局域网直传记录中的 `direct_transfer_files.name` 和直传文字
 
 搜索复用 `before=<seq>` 游标分页，返回页内按 `seq` 升序排列，客户端展示时按
 最新优先。当前实现使用 SQLite `instr` 做大小写不敏感子串扫描；历史量非常大时
@@ -208,6 +202,9 @@ session_service.dart       登录、恢复、注销、账号修改、设备会�
 outbox_service.dart        待发送校验、附件上传、失败重试输入
 realtime_connection.dart   WebSocket 建连、心跳、断线重连、事件解析
 attachment_service.dart    附件下载、打开和图片预览
+device_identity.dart       稳定设备 ID、默认设备名和平台
+direct_identity_io.dart    Ed25519 身份和 P-256 TLS 证书
+local_network_io.dart      Bonjour、TLS、本地直传协议和文件校验
 sync_state.dart            客户端不可变状态
 ```
 
@@ -219,6 +216,8 @@ sync_state.dart            客户端不可变状态
 
 - SQLite 保存待发送消息。
 - 附件复制到应用支持目录的 `pending_media/`。
+- 只有内存字节、没有文件路径的剪贴板图片或拖放文件会直接写入
+  `pending_media/`，不再因为缺少路径拒绝整条消息。
 - 消息发送成功后删除队列行和本地附件副本。
 
 Web：
@@ -245,6 +244,7 @@ app/lib/ui/widgets/login_devices_dialog.dart
 app/lib/ui/widgets/image_preview_dialog.dart
 app/lib/ui/widgets/search_dialog.dart
 app/lib/ui/widgets/favorite_folder_picker.dart
+app/lib/ui/widgets/lan_targets_bar.dart
 ```
 
 当前交互约束：
@@ -259,6 +259,7 @@ app/lib/ui/widgets/favorite_folder_picker.dart
 - 外部链接实现位于 `app/lib/platform/external_links.dart`。
 - 主题菜单是一级 `主题风格`、二级配色与明暗模式。
 - Web 一级菜单右边缘对齐三点按钮右边缘。
+- 可直传设备在输入区上方显示快捷发送条；Web 只展示在线状态，不显示直传入口。
 
 ### 4.4 剪贴板
 
@@ -270,10 +271,13 @@ app/lib/platform/clipboard_files_web.dart
 
 - 桌面端优先读取剪贴板文件路径。
 - 没有文件路径时读取剪贴板图片并写入临时文件。
-- Web 端读取剪贴板图片；浏览器通常不允许网页直接读取系统复制文件的本地路径。
+- Web 端先读取普通文字，避免粘贴文字被文件流程吞掉；没有文字时再读取剪贴板图片。
+- 浏览器通常不允许网页直接读取系统复制文件的本地路径，因此 Web 队列单独保存字节。
 - 消息输入框聚焦时接管 Cmd/Ctrl+V。
 - 检测到文件/图片后会恢复粘贴前的输入文本，避免文件名被重复插入。
 - Android 已按 `pasteboard` 插件要求配置 `FileProvider`。
+- Windows 保留 `desktop_drop 0.7.1`，同时通过原生 `WM_DROPFILES` MethodChannel
+  转发文件路径，统一进入同一附件校验流程。
 
 ### 4.5 附件下载
 
@@ -283,6 +287,32 @@ app/lib/platform/clipboard_files_web.dart
 - 桌面端点击下载只保存；下载完成后图标变为小眼睛。
 - 桌面端点小眼睛只打开文件所在文件夹并定位文件，不调用文件查看器。
 - 移动端点击小眼睛才调用系统默认应用打开文件。
+
+### 4.6 局域网直传实现
+
+```text
+app/lib/model/device_presence.dart       在线/局域状态
+app/lib/model/direct_transfer.dart       直传 DTO 和状态枚举
+app/lib/platform/device_identity.dart    稳定设备身份
+app/lib/platform/direct_identity_io.dart Ed25519 与自签 TLS
+app/lib/platform/local_network_io.dart   Bonjour、HTTPS、传输与接收
+app/lib/platform/local_network_stub.dart Web no-op 实现
+app/lib/ui/widgets/lan_targets_bar.dart  可直传设备快捷入口
+```
+
+- `SyncController` 合并服务端设备快照、Bonjour 发现结果和可信缓存，只有
+  `directCapable` 设备允许发送。
+- 设备广播使用签名 TXT；服务端目录提供账号公钥，客户端缓存有效期为 30 天。
+- 本地协议为 `/v1/ping`、`/v1/prepare`、`/v1/upload`、`/v1/complete` 和
+  `/v1/cancel`，每次接收只允许一个活动会话。
+- 发送端把文件写入 `direct_outgoing/<transferId>/` 并计算 SHA-256；接收端写入
+  `direct_incoming/<sessionId>/`，成功后移动到现有下载目录。
+- 失败直传发送暂存最多保留 24 小时；接收会话最长 30 分钟，应用启动时
+  清理旧接收临时目录。
+- 服务端不可用时，待补传的直传元数据保存在本地偏好队列；文件传输仍可继续。
+- 收藏已完成直传时，客户端必须能在当前设备找到直传文件，随后上传文件并让服务端
+  把 `lan_transfer` 转为 `shared`。未完成的直传不能收藏到服务器。
+- Web 使用 stub，编译产物不包含 Bonjour 或本地监听能力。
 
 ## 5. 运行环境
 
@@ -414,6 +444,15 @@ open -n build/macos/Build/Products/Release/yeomai_sync.app
 - iOS Actions 产物无签名，必须由使用者自行签名。
 - Windows/macOS 当前没有正式代码签名或公证。
 
+六条工作流当前都只通过 `workflow_dispatch` 手动触发，提交代码不会自动发布。
+`Build and Release` 的 `quality` 任务会运行服务端构建和测试、Flutter 静态分析
+和测试；单平台工作流负责构建并覆盖对应 Release 资源。Android 稳定签名依赖
+`ANDROID_DEBUG_KEYSTORE_B64` Secret，不要在文档或日志中输出其内容。
+
+本地附件队列修复没有新增依赖、原生代码或服务端契约，不需要修改工作流。发布前
+仍需在 Actions 页手动运行完整 release；未获维护者明确授权时不要推送提交、创建
+标签或改写 GitHub Release。
+
 ## 8. 配置与隐私
 
 公开环境配置只能使用占位值：
@@ -456,25 +495,32 @@ STATIC_DIR=<服务器 Web 构建目录>
 7. SQLite 与媒体目录必须一起备份和恢复。
 8. 搜索当前扫描单账号时间线和附件名；历史量很大时应升级为 SQLite FTS5。
 9. Windows、Android 和 iOS 需要对应设备完成安装、升级和文件粘贴真机验收。
+10. 局域网直传已完成核心实现，但跨平台双设备、防火墙、AP Isolation、VPN、
+    移动端挂起和信任缓存过期场景尚未完成完整真机验收。
+11. 直传不支持断点续传、文件夹、跨账号或公网中继；Web 只能查看在线状态。
+12. 收藏已完成的直传会把文件上传到服务器并转为共享消息；执行前要确认当前设备
+    确实持有对应文件。
 
 ## 10. 下一任 AI 的建议顺序
 
-1. 读取被忽略的内部开发测试文档，确认真实部署状态和当前授权范围。
-2. 检查 `git status`、当前分支、HEAD 和部署产物哈希，不要覆盖用户修改。
+1. 读取被忽略的内部开发测试文档，确认真实部署状态、密钥位置和当前授权范围。
+2. 检查 `git status`、当前分支、HEAD、版本号和部署产物哈希，不要覆盖用户修改。
 3. 在任何部署前确认用户是否授权；不要自行 commit、push、建分支或改 Git 历史。
-4. 优先完成线上 Nginx 的 `$remote_addr` 修复，再进行限流与上传回归。
-5. 验证登录限流、上传中断清理、幂等冲突、搜索分页和 `bytes=-N`。
-6. 在 Windows、Android 和 iOS 实机验证剪贴板文件/图片粘贴、下载目录、关于链接
-   和后台恢复。
-7. 继续开发前运行本文第 5 节的全部检查。
+4. 继续开发前运行本文第 5 节的全部检查，并确认六条 Actions 工作流仍为手动触发。
+5. 完成局域网直传的双设备真机矩阵：设备发现、TLS 固定、文字/文件混合、4 文件、
+   大小边界、SHA-256 错误、取消、断连、服务端离线补传和文件落盘。
+6. 在 Windows、Android 和 iOS 实机验证剪贴板文件/图片粘贴、拖放、下载目录、
+   本地网络权限、防火墙、关于链接和后台恢复。
+7. 回归登录限流、上传中断清理、幂等冲突、搜索分页、`bytes=-N` 和直传收藏转共享。
 
 ## 11. 最近验证参考
 
-截至 2026-12-03 的本地快照：
+截至 2026-12-06 的本地与线上快照：
 
 ```text
-Flutter tests: 18 passed
-Server tests: 20 passed
+Flutter tests: 32 passed
+Server tests: 21 passed
+Flutter analyze: passed
 Web release build: passed
 macOS release build: passed
 Web and Node deployed: yes
