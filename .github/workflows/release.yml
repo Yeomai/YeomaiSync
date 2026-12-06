@@ -98,84 +98,23 @@ jobs:
         working-directory: app
         run: |
           flutter pub get
-          # AGP 9 compiles file_picker for Java 11, but the locked package targets Kotlin 1.8.
-          file_picker_gradle="$HOME/.pub-cache/hosted/pub.dev/file_picker-10.2.4/android/build.gradle"
-          test -f "$file_picker_gradle"
-          sed -i "s/jvmTarget = '1.8'/jvmTarget = '11'/" "$file_picker_gradle"
-          grep -F "jvmTarget = '11'" "$file_picker_gradle"
-          # Its AndroidX dependencies require API 33+, but the locked module targets API 31.
-          super_native_extensions_gradle="$HOME/.pub-cache/hosted/pub.dev/super_native_extensions-0.9.1/android/build.gradle"
-          test -f "$super_native_extensions_gradle"
-          sed -i "s/compileSdkVersion 31/compileSdkVersion 36/" "$super_native_extensions_gradle"
-          grep -F "compileSdkVersion 36" "$super_native_extensions_gradle"
-          # CargoKit 0.9.x still calls Project.exec(), which Gradle 9 removed.
-          python3 - <<'PY'
-          from pathlib import Path
-
-          packages = ("super_native_extensions-0.9.1", "irondash_engine_context-0.5.5")
-          for package in packages:
-              path = Path.home() / ".pub-cache/hosted/pub.dev" / package / "cargokit/gradle/plugin.gradle"
-              source = path.read_text()
-              if "project.exec {" not in source:
-                  assert source.count("project.providers.exec {") == 2, path
-                  assert source.count(".result.get()") == 2, path
-                  result = source
-              else:
-                  lines = source.splitlines(keepends=True)
-                  output = []
-                  index = 0
-                  patched = 0
-                  while index < len(lines):
-                      if "project.exec {" not in lines[index]:
-                          output.append(lines[index])
-                          index += 1
-                          continue
-
-                      block = [lines[index]]
-                      depth = lines[index].count("{") - lines[index].count("}")
-                      index += 1
-                      while depth > 0 and index < len(lines):
-                          block.append(lines[index])
-                          depth += lines[index].count("{") - lines[index].count("}")
-                          index += 1
-                      assert depth == 0, path
-                      block[0] = block[0].replace("project.exec {", "project.providers.exec {")
-                      block[-1] = block[-1].rstrip("\n") + ".result.get()\n"
-                      output.extend(block)
-                      patched += 1
-
-                  assert patched == 2, (path, patched)
-                  result = "".join(output)
-
-              replacements = (
-                  ("commandLine 'chmod', '+x', path", "commandLine 'chmod', '+x', path.toString()"),
-                  ("executable path", "executable path.toString()"),
-                  (
-                      'environment "CARGOKIT_ROOT_PROJECT_DIR", rootProjectDir',
-                      'environment "CARGOKIT_ROOT_PROJECT_DIR", rootProjectDir.toString()',
-                  ),
-                  (
-                      'environment "CARGOKIT_MANIFEST_DIR", manifestDir',
-                      'environment "CARGOKIT_MANIFEST_DIR", manifestDir.toString()',
-                  ),
-                  (
-                      'environment "CARGOKIT_SDK_DIR", sdkDirectory',
-                      'environment "CARGOKIT_SDK_DIR", sdkDirectory.toString()',
-                  ),
-              )
-              for old, new in replacements:
-                  if new not in result:
-                      assert old in result, (path, old)
-                      result = result.replace(old, new)
-              for _, new in replacements:
-                  assert new in result, (path, new)
-              path.write_text(result)
-          PY
+          bash "$GITHUB_WORKSPACE/scripts/patch-android-ci-deps.sh"
           flutter build apk --release --split-per-abi
           mkdir -p ../artifacts
           for abi in armeabi-v7a arm64-v8a x86_64; do
             cp "build/app/outputs/flutter-apk/app-${abi}-release.apk" \
               "../artifacts/YeomaiSync-${APP_VERSION}-android-${abi}.apk"
+          done
+      - name: Verify APK outputs
+        working-directory: app
+        run: |
+          build_tools="$ANDROID_SDK_ROOT/build-tools/36.0.0"
+          for abi in armeabi-v7a arm64-v8a x86_64; do
+            apk="../artifacts/YeomaiSync-${APP_VERSION}-android-${abi}.apk"
+            test -s "$apk"
+            "$build_tools/apksigner" verify "$apk"
+            "$build_tools/aapt2" dump badging "$apk" |
+              grep -F "native-code: '${abi}'"
           done
       - uses: actions/upload-artifact@v7
         with:
