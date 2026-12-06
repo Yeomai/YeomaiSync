@@ -58,22 +58,9 @@ class IoQueueStore implements QueueStore {
     final attachments = <PendingAttachment>[];
     try {
       for (final attachment in message.attachments) {
-        final source = attachment.path;
-        if (source == null) {
-          throw StateError('附件缺少本地文件路径');
-        }
         final extension = p.extension(attachment.name);
         final destination = p.join(_root.path, '${attachment.id}$extension');
-        await File(source).copy(destination);
-        attachments.add(
-          PendingAttachment(
-            id: attachment.id,
-            name: attachment.name,
-            mime: attachment.mime,
-            size: attachment.size,
-            path: destination,
-          ),
-        );
+        attachments.add(await stageAttachmentFile(attachment, destination));
       }
     } catch (_) {
       for (final attachment in attachments) {
@@ -176,6 +163,40 @@ class IoQueueStore implements QueueStore {
           .toList(growable: false),
     );
   }
+}
+
+Future<PendingAttachment> stageAttachmentFile(
+  PendingAttachment attachment,
+  String destination,
+) async {
+  final source = attachment.path;
+  if (source != null) {
+    try {
+      await File(source).copy(destination);
+      return PendingAttachment(
+        id: attachment.id,
+        name: attachment.name,
+        mime: attachment.mime,
+        size: attachment.size,
+        path: destination,
+      );
+    } on FileSystemException {
+      if (attachment.bytes == null) rethrow;
+    }
+  }
+
+  final bytes = attachment.bytes;
+  if (bytes == null) {
+    throw StateError('附件缺少本地内容，请重新添加');
+  }
+  await File(destination).writeAsBytes(bytes, flush: true);
+  return PendingAttachment(
+    id: attachment.id,
+    name: attachment.name,
+    mime: attachment.mime,
+    size: attachment.size,
+    path: destination,
+  );
 }
 
 QueueStore createQueueStore() => IoQueueStore();
