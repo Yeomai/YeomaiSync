@@ -1,12 +1,13 @@
-import 'package:desktop_drop/desktop_drop.dart' as desktop_drop;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:super_drag_and_drop/super_drag_and_drop.dart' as drag;
 import 'package:yeomai_sync/model/device_presence.dart';
 import 'package:yeomai_sync/model/direct_transfer.dart';
 import 'package:yeomai_sync/model/message.dart';
 import 'package:yeomai_sync/platform/external_links.dart';
+import 'package:yeomai_sync/platform/native_paste.dart';
 import 'package:yeomai_sync/platform/windows_file_drop.dart';
 import 'package:yeomai_sync/sync/sync_controller.dart';
 import 'package:yeomai_sync/ui/theme.dart';
@@ -393,7 +394,10 @@ void main() {
             sending: false,
             online: true,
             onPickFiles: () {},
+            onPaste: () async {},
             onDropFiles: (_) {},
+            onDropText: (_) {},
+            onDropError: (_) {},
             onRemoveFile: (_) {},
             onSend: () => sends++,
           ),
@@ -412,14 +416,14 @@ void main() {
     expect(sends, 1);
   });
 
-  testWidgets('Windows composer accepts dropped files', (tester) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+  testWidgets('composer overrides the standard paste action', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final controller = TextEditingController();
     final focusNode = FocusNode();
     addTearDown(controller.dispose);
     addTearDown(focusNode.dispose);
-    List<String>? droppedPaths;
+    var pastes = 0;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -431,7 +435,10 @@ void main() {
             sending: false,
             online: true,
             onPickFiles: () {},
-            onDropFiles: (paths) => droppedPaths = paths,
+            onPaste: () async => pastes += 1,
+            onDropFiles: (_) {},
+            onDropText: (_) {},
+            onDropError: (_) {},
             onRemoveFile: (_) {},
             onSend: () {},
           ),
@@ -439,26 +446,48 @@ void main() {
       ),
     );
 
-    final target = tester.widget<desktop_drop.DropTarget>(
-      find.byType(desktop_drop.DropTarget),
-    );
-    target.onDragEntered!(
-      desktop_drop.DropEventDetails(
-        localPosition: Offset.zero,
-        globalPosition: Offset.zero,
-      ),
-    );
+    await tester.tap(find.byType(TextField));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
     await tester.pump();
-    expect(find.text('松开以添加文件'), findsOneWidget);
-    target.onDragDone!(
-      desktop_drop.DropDoneDetails(
-        files: [desktop_drop.DropItemFile(r'C:\Users\test\notes.txt')],
-        localPosition: Offset.zero,
-        globalPosition: Offset.zero,
+
+    expect(pastes, 1);
+    expect(controller.text, isEmpty);
+  });
+
+  testWidgets('desktop composer installs the native drop region', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final controller = TextEditingController();
+    final focusNode = FocusNode();
+    addTearDown(controller.dispose);
+    addTearDown(focusNode.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MessageComposer(
+            controller: controller,
+            focusNode: focusNode,
+            files: const [],
+            picking: false,
+            sending: false,
+            online: true,
+            onPickFiles: () {},
+            onPaste: () async {},
+            onDropFiles: (_) {},
+            onDropText: (_) {},
+            onDropError: (_) {},
+            onRemoveFile: (_) {},
+            onSend: () {},
+          ),
+        ),
       ),
     );
 
-    expect(droppedPaths, [r'C:\Users\test\notes.txt']);
+    expect(find.byType(drag.DropRegion), findsOneWidget);
   });
 
   testWidgets('Windows native file drop forwards paths', (tester) async {
@@ -479,5 +508,24 @@ void main() {
         );
 
     expect(received, [r'C:\Users\test\one.txt', r'C:\Users\test\two.txt']);
+  });
+
+  testWidgets('native paste shortcut invokes the clipboard handler', (
+    tester,
+  ) async {
+    var pastes = 0;
+    NativePaste.listen(() async => pastes += 1);
+    addTearDown(() => NativePaste.listen(null));
+
+    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .handlePlatformMessage(
+          'site.yeomai.yeomaiSync/native_paste',
+          const StandardMethodCodec().encodeMethodCall(
+            const MethodCall('paste'),
+          ),
+          (_) {},
+        );
+
+    expect(pastes, 1);
   });
 }

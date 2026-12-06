@@ -28,6 +28,8 @@ class FlutterWindow : public Win32Window {
   static LRESULT CALLBACK FlutterViewSubclassProc(
       HWND window, UINT message, WPARAM wparam, LPARAM lparam,
       UINT_PTR subclass_id, DWORD_PTR ref_data) noexcept;
+  bool ShouldInterceptPaste(WPARAM wparam) const;
+  void NotifyNativePaste();
   void HandleDroppedFiles(WPARAM wparam);
 
   // The project to run.
@@ -39,6 +41,9 @@ class FlutterWindow : public Win32Window {
   HWND flutter_view_handle_ = nullptr;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       windows_file_drop_channel_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      native_paste_channel_;
+  bool native_paste_enabled_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 
 #include "flutter/generated_plugin_registrant.h"
 #include "utils.h"
@@ -39,6 +40,25 @@ bool FlutterWindow::OnCreate() {
           flutter_controller_->engine()->messenger(),
           "site.yeomai.yeomaiSync/windows_file_drop",
           &flutter::StandardMethodCodec::GetInstance());
+  native_paste_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "site.yeomai.yeomaiSync/native_paste",
+          &flutter::StandardMethodCodec::GetInstance());
+  native_paste_channel_->SetMethodCallHandler(
+      [this](const auto& call, auto result) {
+        if (call.method_name() != "setEnabled") {
+          result->NotImplemented();
+          return;
+        }
+        const auto* enabled = std::get_if<bool>(call.arguments());
+        if (!enabled) {
+          result->Error("invalid_argument", "enabled must be a boolean");
+          return;
+        }
+        native_paste_enabled_ = *enabled;
+        result->Success();
+      });
   DragAcceptFiles(GetHandle(), TRUE);
   DragAcceptFiles(flutter_view_handle_, TRUE);
   SetWindowSubclass(flutter_view_handle_, FlutterViewSubclassProc, 1,
@@ -65,6 +85,10 @@ void FlutterWindow::OnDestroy() {
   if (GetHandle()) {
     DragAcceptFiles(GetHandle(), FALSE);
   }
+  if (native_paste_channel_) {
+    native_paste_channel_->SetMethodCallHandler(nullptr);
+  }
+  native_paste_channel_.reset();
   windows_file_drop_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -77,6 +101,11 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_KEYDOWN && ShouldInterceptPaste(wparam)) {
+    NotifyNativePaste();
+    return 0;
+  }
+
   if (message == WM_DROPFILES) {
     HandleDroppedFiles(wparam);
     return 0;
@@ -105,6 +134,10 @@ LRESULT CALLBACK FlutterWindow::FlutterViewSubclassProc(
     HWND window, UINT message, WPARAM wparam, LPARAM lparam,
     UINT_PTR subclass_id, DWORD_PTR ref_data) noexcept {
   auto* self = reinterpret_cast<FlutterWindow*>(ref_data);
+  if (self && message == WM_KEYDOWN && self->ShouldInterceptPaste(wparam)) {
+    self->NotifyNativePaste();
+    return 0;
+  }
   if (message == WM_DROPFILES) {
     if (self) {
       self->HandleDroppedFiles(wparam);
@@ -114,6 +147,18 @@ LRESULT CALLBACK FlutterWindow::FlutterViewSubclassProc(
     return 0;
   }
   return DefSubclassProc(window, message, wparam, lparam);
+}
+
+bool FlutterWindow::ShouldInterceptPaste(WPARAM wparam) const {
+  if (!native_paste_enabled_ || wparam != 'V') return false;
+  const auto held = [](int key) { return (GetKeyState(key) & 0x8000) != 0; };
+  return held(VK_CONTROL) && !held(VK_SHIFT) && !held(VK_MENU);
+}
+
+void FlutterWindow::NotifyNativePaste() {
+  if (native_paste_channel_) {
+    native_paste_channel_->InvokeMethod("paste", nullptr);
+  }
 }
 
 void FlutterWindow::HandleDroppedFiles(WPARAM wparam) {

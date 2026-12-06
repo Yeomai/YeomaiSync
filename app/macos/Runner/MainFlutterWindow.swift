@@ -5,6 +5,23 @@ import ServiceManagement
 class MainFlutterWindow: NSWindow {
   private var startupChannel: FlutterMethodChannel?
   private var fileChannel: FlutterMethodChannel?
+  private var nativePasteChannel: FlutterMethodChannel?
+  private var nativePasteEnabled = false
+
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+    if nativePasteEnabled,
+       event.type == .keyDown,
+       modifiers.contains(.command),
+       !modifiers.contains(.shift),
+       !modifiers.contains(.option),
+       !modifiers.contains(.control),
+       event.charactersIgnoringModifiers?.lowercased() == "v" {
+      nativePasteChannel?.invokeMethod("paste", arguments: nil)
+      return true
+    }
+    return super.performKeyEquivalent(with: event)
+  }
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -90,6 +107,23 @@ class MainFlutterWindow: NSWindow {
       default:
         result(FlutterMethodNotImplemented)
       }
+    }
+
+    nativePasteChannel = FlutterMethodChannel(
+      name: "site.yeomai.yeomaiSync/native_paste",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    nativePasteChannel?.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "setEnabled" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      guard let enabled = call.arguments as? Bool else {
+        result(FlutterError(code: "invalid_argument", message: nil, details: nil))
+        return
+      }
+      self?.nativePasteEnabled = enabled
+      result(nil)
     }
 
     super.awakeFromNib()

@@ -1,7 +1,11 @@
-import 'package:desktop_drop/desktop_drop.dart' as desktop_drop;
+import 'dart:async';
+import 'dart:typed_data';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:super_drag_and_drop/super_drag_and_drop.dart' as drag;
+import 'package:super_clipboard/super_clipboard.dart' show DataReader;
 
 import '../../model/picked_file.dart';
 import '../ui_helpers.dart';
@@ -16,7 +20,10 @@ class MessageComposer extends StatelessWidget {
     required this.sending,
     required this.online,
     required this.onPickFiles,
+    required this.onPaste,
     required this.onDropFiles,
+    required this.onDropText,
+    required this.onDropError,
     required this.onRemoveFile,
     required this.onSend,
   });
@@ -28,7 +35,10 @@ class MessageComposer extends StatelessWidget {
   final bool sending;
   final bool online;
   final VoidCallback onPickFiles;
-  final ValueChanged<List<String>> onDropFiles;
+  final Future<void> Function() onPaste;
+  final ValueChanged<List<PickedFile>> onDropFiles;
+  final ValueChanged<String> onDropText;
+  final ValueChanged<String> onDropError;
   final ValueChanged<PickedFile> onRemoveFile;
   final VoidCallback onSend;
 
@@ -43,6 +53,8 @@ class MessageComposer extends StatelessWidget {
       editor = _DesktopDropEditor(
         enabled: !sending,
         onDropFiles: onDropFiles,
+        onDropText: onDropText,
+        onDropError: onDropError,
         builder: (dragging) => _buildEditor(context, scheme, dragging),
       );
     } else {
@@ -157,21 +169,46 @@ class MessageComposer extends StatelessWidget {
                   shift: true,
                 ): insertNewline,
               },
-              child: TextField(
-                controller: controller,
-                focusNode: focusNode,
-                enabled: !sending,
-                minLines: 1,
-                maxLines: 6,
-                keyboardType: TextInputType.multiline,
-                textInputAction: TextInputAction.newline,
-                decoration: InputDecoration(
-                  hintText: dragging ? '松开以添加文件' : '输入文字，或粘贴文件 / 图片',
-                  filled: false,
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  contentPadding: EdgeInsets.symmetric(vertical: 12),
+              child: Shortcuts(
+                shortcuts: const <ShortcutActivator, Intent>{
+                  SingleActivator(LogicalKeyboardKey.keyV, control: true):
+                      _ClipboardPasteIntent(),
+                  SingleActivator(LogicalKeyboardKey.keyV, meta: true):
+                      _ClipboardPasteIntent(),
+                },
+                child: Actions(
+                  actions: <Type, Action<Intent>>{
+                    _ClipboardPasteIntent:
+                        CallbackAction<_ClipboardPasteIntent>(
+                          onInvoke: (_) {
+                            unawaited(onPaste());
+                            return null;
+                          },
+                        ),
+                    PasteTextIntent: CallbackAction<PasteTextIntent>(
+                      onInvoke: (_) {
+                        unawaited(onPaste());
+                        return null;
+                      },
+                    ),
+                  },
+                  child: TextField(
+                    controller: controller,
+                    focusNode: focusNode,
+                    enabled: !sending,
+                    minLines: 1,
+                    maxLines: 6,
+                    keyboardType: TextInputType.multiline,
+                    textInputAction: TextInputAction.newline,
+                    decoration: InputDecoration(
+                      hintText: dragging ? '松开以添加文件' : '输入文字，或粘贴文件 / 图片',
+                      filled: false,
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      contentPadding: EdgeInsets.symmetric(vertical: 12),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -200,11 +237,15 @@ class _DesktopDropEditor extends StatefulWidget {
   const _DesktopDropEditor({
     required this.enabled,
     required this.onDropFiles,
+    required this.onDropText,
+    required this.onDropError,
     required this.builder,
   });
 
   final bool enabled;
-  final ValueChanged<List<String>> onDropFiles;
+  final ValueChanged<List<PickedFile>> onDropFiles;
+  final ValueChanged<String> onDropText;
+  final ValueChanged<String> onDropError;
   final Widget Function(bool dragging) builder;
 
   @override
@@ -212,6 +253,8 @@ class _DesktopDropEditor extends StatefulWidget {
 }
 
 class _DesktopDropEditorState extends State<_DesktopDropEditor> {
+  static const _maxDroppedFileBytes = 50 * 1024 * 1024;
+
   bool _dragging = false;
 
   void _setDragging(bool value) {
@@ -221,22 +264,124 @@ class _DesktopDropEditorState extends State<_DesktopDropEditor> {
 
   @override
   Widget build(BuildContext context) {
-    return desktop_drop.DropTarget(
-      enable: widget.enabled,
-      onDragEntered: (_) => _setDragging(true),
-      onDragExited: (_) => _setDragging(false),
-      onDragDone: (details) {
+    return drag.DropRegion(
+      formats: drag.Formats.standardFormats,
+      hitTestBehavior: HitTestBehavior.opaque,
+      onDropOver: (event) {
+        return event.session.allowedOperations.contains(drag.DropOperation.copy)
+            ? drag.DropOperation.copy
+            : drag.DropOperation.none;
+      },
+      onDropEnter: (_) => _setDragging(true),
+      onDropLeave: (_) => _setDragging(false),
+      onDropEnded: (_) => _setDragging(false),
+      onPerformDrop: (event) async {
         _setDragging(false);
-        final paths = details.files
-            .whereType<desktop_drop.DropItemFile>()
-            .map((item) => item.path)
-            .where((path) => path.isNotEmpty)
-            .toList(growable: false);
-        if (paths.isEmpty) return;
-        debugPrint('Desktop file drop: ${paths.length} file(s)');
-        widget.onDropFiles(paths);
+        final files = <PickedFile>[];
+        final text = <String>[];
+        var failed = false;
+        for (final item in event.session.items) {
+          final reader = item.dataReader;
+          if (reader == null) continue;
+          final fileCandidate = _canReadFile(reader);
+          if (fileCandidate) {
+            try {
+              final file = await _readDroppedFile(reader);
+              if (file != null) files.add(file);
+            } catch (error, stackTrace) {
+              failed = true;
+              debugPrint('Failed to read dropped file: $error\n$stackTrace');
+            }
+          } else if (reader.canProvide(drag.Formats.plainText)) {
+            try {
+              final value = await _readDroppedText(reader);
+              if (value != null && value.isNotEmpty) text.add(value);
+            } catch (error, stackTrace) {
+              failed = true;
+              debugPrint('Failed to read dropped text: $error\n$stackTrace');
+            }
+          }
+        }
+        if (failed) {
+          widget.onDropError('无法读取部分拖入内容');
+        }
+        if (files.isNotEmpty) {
+          debugPrint('Desktop file drop: ${files.length} file(s)');
+          widget.onDropFiles(files);
+        }
+        if (text.isNotEmpty) {
+          debugPrint('Desktop text drop: ${text.length} item(s)');
+          widget.onDropText(text.join('\n'));
+        }
       },
       child: widget.builder(_dragging),
     );
   }
+
+  bool _canReadFile(DataReader reader) {
+    if (reader.canProvide(drag.Formats.fileUri)) return true;
+    return drag.Formats.standardFormats.whereType<drag.FileFormat>().any(
+      reader.canProvide,
+    );
+  }
+
+  Future<PickedFile?> _readDroppedFile(DataReader reader) async {
+    final completer = Completer<PickedFile?>();
+    final progress = reader.getFile(null, (file) async {
+      try {
+        final declaredSize = file.fileSize;
+        if (declaredSize != null && declaredSize > _maxDroppedFileBytes) {
+          widget.onDropError('拖入文件不能超过 50 MB');
+          completer.complete(null);
+          return;
+        }
+        final bytes = BytesBuilder(copy: false);
+        var total = 0;
+        await for (final chunk in file.getStream()) {
+          total += chunk.length;
+          if (total > _maxDroppedFileBytes) {
+            file.close();
+            widget.onDropError('拖入文件不能超过 50 MB');
+            completer.complete(null);
+            return;
+          }
+          bytes.add(chunk);
+        }
+        final data = bytes.takeBytes();
+        if (data.isEmpty) {
+          completer.complete(null);
+          return;
+        }
+        final fileName = file.fileName;
+          final suggestedName = await reader.getSuggestedName();
+        final name = fileName?.trim().isNotEmpty == true
+            ? fileName!.trim()
+            : suggestedName?.trim().isNotEmpty == true
+            ? suggestedName!.trim()
+            : '拖入文件';
+        completer.complete(
+          PickedFile(name: name, size: data.length, bytes: data),
+        );
+      } catch (error, stackTrace) {
+        completer.completeError(error, stackTrace);
+      }
+    }, onError: completer.completeError);
+    if (progress == null) return null;
+    return completer.future;
+  }
+
+  Future<String?> _readDroppedText(DataReader reader) {
+    final completer = Completer<String?>();
+    final progress = reader.getValue<String>(
+      drag.Formats.plainText,
+      (value) => completer.complete(value),
+      onError: completer.completeError,
+    );
+    if (progress == null) return Future.value(null);
+    return completer.future;
+  }
+}
+
+class _ClipboardPasteIntent extends Intent {
+  const _ClipboardPasteIntent();
 }

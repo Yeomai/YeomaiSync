@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../model/device_presence.dart';
@@ -14,6 +13,7 @@ import '../platform/clipboard_files.dart';
 import '../platform/clipboard_text.dart';
 import '../platform/dropped_files.dart';
 import '../platform/external_links.dart';
+import '../platform/native_paste.dart';
 import '../platform/windows_file_drop.dart';
 import '../sync/sync_controller.dart';
 import 'startup_controller.dart';
@@ -51,7 +51,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   void initState() {
     super.initState();
     _inputFocus = FocusNode(debugLabel: 'message-input');
-    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
+    _inputFocus.addListener(_syncNativePaste);
+    if (!kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.macOS ||
+            defaultTargetPlatform == TargetPlatform.windows)) {
+      NativePaste.listen(_pasteClipboard);
+    }
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
       WindowsFileDrop.listen(_addDroppedFiles);
     }
@@ -62,7 +67,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
+    _inputFocus.removeListener(_syncNativePaste);
+    if (!kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.macOS ||
+            defaultTargetPlatform == TargetPlatform.windows)) {
+      NativePaste.listen(null);
+      unawaited(NativePaste.setEnabled(false));
+    }
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
       WindowsFileDrop.listen(null);
     }
@@ -70,6 +81,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     _text.dispose();
     _inputFocus.dispose();
     super.dispose();
+  }
+
+  void _syncNativePaste() {
+    if (kIsWeb ||
+        (defaultTargetPlatform != TargetPlatform.macOS &&
+            defaultTargetPlatform != TargetPlatform.windows)) {
+      return;
+    }
+    unawaited(NativePaste.setEnabled(_inputFocus.hasFocus));
   }
 
   @override
@@ -84,18 +104,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         _scroll.position.pixels >= _scroll.position.maxScrollExtent - 160) {
       ref.read(syncControllerProvider.notifier).loadOlder();
     }
-  }
-
-  bool _handleHardwareKey(KeyEvent event) {
-    if (event is KeyDownEvent &&
-        event.logicalKey == LogicalKeyboardKey.keyV &&
-        (HardwareKeyboard.instance.isMetaPressed ||
-            HardwareKeyboard.instance.isControlPressed) &&
-        _inputFocus.hasFocus) {
-      unawaited(_pasteClipboard());
-      return true;
-    }
-    return false;
   }
 
   Future<void> _pasteClipboard() async {
@@ -122,15 +130,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         final files = await readClipboardFiles();
         if (!mounted) return;
         if (files.isNotEmpty) {
-          final skipped = files.where((file) => file.size == 0).toList();
-          if (skipped.isNotEmpty) {
-            _showError(
-              skippedZeroByteMessage(skipped.map((file) => file.name)),
-            );
-          }
-          setState(() {
-            _selectedFiles.addAll(files.where((file) => file.size > 0));
-          });
+          _addPickedFiles(files);
           handled = true;
         }
       } catch (error) {
@@ -204,33 +204,26 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (_picking) return;
     setState(() => _picking = true);
     try {
-      final result = await FilePicker.pickFiles(type: type);
-      if (result.isEmpty) return;
+      final result = await FilePicker.platform.pickFiles(type: type);
+      if (result == null || result.files.isEmpty) return;
       final files = <PickedFile>[];
-      for (final file in result) {
+      for (final file in result.files) {
         final readBytes =
             kIsWeb ||
             defaultTargetPlatform == TargetPlatform.iOS ||
             defaultTargetPlatform == TargetPlatform.android;
-        final bytes = readBytes ? await file.readAsBytes() : null;
-        final size = await file.length() ?? bytes?.length ?? 0;
+        final bytes = readBytes ? await file.xFile.readAsBytes() : file.bytes;
         files.add(
           PickedFile(
             name: file.name,
-            size: size,
+            size: file.size > 0 ? file.size : bytes?.length ?? 0,
             path: file.path,
             bytes: bytes,
           ),
         );
       }
       if (!mounted) return;
-      final skipped = files.where((file) => file.size == 0).toList();
-      if (skipped.isNotEmpty) {
-        _showError(skippedZeroByteMessage(skipped.map((file) => file.name)));
-      }
-      setState(() {
-        _selectedFiles.addAll(files.where((file) => file.size > 0));
-      });
+      _addPickedFiles(files);
     } catch (error) {
       debugPrint('Failed to pick files: $error');
       if (mounted) _showError('无法打开文件选择器，请稍后重试');
@@ -245,29 +238,38 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     try {
       final files = await readDroppedFiles(paths);
       if (!mounted) return;
-      final skipped = files.where((file) => file.size == 0).toList();
-      final selectedPaths = _selectedFiles
-          .map((file) => file.path)
-          .whereType<String>()
-          .toSet();
-      setState(() {
-        _selectedFiles.addAll(
-          files.where(
-            (file) =>
-                file.size > 0 &&
-                (file.path == null || !selectedPaths.contains(file.path)),
-          ),
-        );
-      });
-      if (skipped.isNotEmpty) {
-        _showError(skippedZeroByteMessage(skipped.map((file) => file.name)));
-      }
+      _addPickedFiles(files);
     } catch (error) {
       debugPrint('Failed to read dropped files: $error');
       if (mounted) _showError('无法读取拖入的文件');
     } finally {
       if (mounted) setState(() => _picking = false);
     }
+  }
+
+  void _addPickedFiles(List<PickedFile> files) {
+    if (!mounted || files.isEmpty) return;
+    final skipped = files.where((file) => file.size == 0).toList();
+    final selectedKeys = _selectedFiles.map(_pickedFileKey).toSet();
+    final accepted = <PickedFile>[];
+    for (final file in files) {
+      if (file.size <= 0) continue;
+      if (selectedKeys.add(_pickedFileKey(file))) accepted.add(file);
+    }
+    if (accepted.isNotEmpty) {
+      setState(() => _selectedFiles.addAll(accepted));
+    }
+    if (skipped.isNotEmpty) {
+      _showError(skippedZeroByteMessage(skipped.map((file) => file.name)));
+    }
+  }
+
+  String _pickedFileKey(PickedFile file) => '${file.name}\u0000${file.size}';
+
+  void _insertDroppedText(String text) {
+    if (!mounted || text.isEmpty) return;
+    _text.value = insertTextAtSelection(_text.value, text);
+    _inputFocus.requestFocus();
   }
 
   Future<void> _send() async {
@@ -633,7 +635,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   sending: _sendingDirect,
                   online: state.online,
                   onPickFiles: _chooseFiles,
-                  onDropFiles: _addDroppedFiles,
+                  onPaste: _pasteClipboard,
+                  onDropFiles: _addPickedFiles,
+                  onDropText: _insertDroppedText,
+                  onDropError: _showError,
                   onRemoveFile: (file) =>
                       setState(() => _selectedFiles.remove(file)),
                   onSend: _send,

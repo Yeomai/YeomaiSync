@@ -4,8 +4,9 @@
 
 list(APPEND FLUTTER_PLUGIN_LIST
   bonsoir_windows
-  desktop_drop
+  irondash_engine_context
   pasteboard
+  super_native_extensions
   url_launcher_windows
 )
 
