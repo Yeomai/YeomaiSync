@@ -42,6 +42,7 @@ backups/
 **/xcuserdata/
 **/.swiftpm/
 **/Pods/
+/app/ios/Runner.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 **/.gradle/
 **/DerivedData/
 

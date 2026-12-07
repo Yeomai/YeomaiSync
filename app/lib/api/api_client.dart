@@ -41,8 +41,13 @@ class ApiClient {
   String? username;
 
   static String defaultServerUrl() {
-    if (kIsWeb) return Uri.base.origin;
+    if (kIsWeb) return serverUrlFromPage(Uri.base);
     return 'http://127.0.0.1:2501';
+  }
+
+  static String serverUrlFromPage(Uri page) {
+    final path = page.path.replaceFirst(RegExp(r'/+$'), '');
+    return path.isEmpty || path == '/' ? page.origin : '${page.origin}$path';
   }
 
   static String normalizeServerUrl(String value) {
@@ -529,8 +534,9 @@ class ApiClient {
 
   String websocketUrl() {
     final uri = Uri.parse(baseUrl);
+    final path = uri.path.replaceFirst(RegExp(r'/+$'), '');
     return uri
-        .replace(scheme: uri.scheme == 'https' ? 'wss' : 'ws', path: '/ws')
+        .replace(scheme: uri.scheme == 'https' ? 'wss' : 'ws', path: '$path/ws')
         .toString();
   }
 
