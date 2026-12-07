@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createServer, connect, type Socket } from "node:net";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { createHash, randomUUID } from "node:crypto";
@@ -83,6 +84,11 @@ type FavoriteFolderRow = {
 type BuildOptions = {
   config?: Partial<Config>;
   logger?: boolean;
+};
+
+export type TcpProxy = {
+  port: number;
+  close: () => Promise<void>;
 };
 
 const UUID_PATTERN =
@@ -1920,7 +1926,8 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
   await app.register(async (scope) => {
     scope.get("/ws", { websocket: true }, (socket, request) => {
       const origin = request.headers.origin;
-      if (origin) {
+      const viaTrimGateway = Boolean(request.headers["x-trim-userid"]);
+      if (origin && !viaTrimGateway) {
         try {
           if (
             new URL(origin).origin !== new URL(config.publicOrigin).origin &&
@@ -1965,15 +1972,63 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
   return app;
 }
 
+export async function listenTcpProxy(
+  host: string,
+  port: number,
+  socketPath: string,
+): Promise<TcpProxy> {
+  const sockets = new Set<Socket>();
+  const server = createServer((client) => {
+    const upstream = connect(socketPath);
+    sockets.add(client);
+    sockets.add(upstream);
+    client.once("close", () => sockets.delete(client));
+    upstream.once("close", () => sockets.delete(upstream));
+    client.once("error", () => upstream.destroy());
+    upstream.once("error", () => client.destroy());
+    client.pipe(upstream).pipe(client);
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    server.close();
+    throw new Error("TCP proxy did not expose a port");
+  }
+
+  return {
+    port: address.port,
+    close: async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
 async function start(): Promise<void> {
   const config = loadConfig();
   const app = await buildServer({ config, logger: true });
   const socketPath = process.env.SOCKET_PATH;
-  await app.listen(
-    socketPath ? { path: socketPath } : { host: config.host, port: config.port },
-  );
+  if (socketPath) {
+    await app.listen({ path: socketPath });
+  } else {
+    await app.listen({ host: config.host, port: config.port });
+  }
+  const tcpProxy = socketPath
+    ? await listenTcpProxy(config.host, config.port, socketPath)
+    : undefined;
   const shutdown = (): void => {
-    void app.close().finally(() => process.exit(0));
+    void (async () => {
+      await tcpProxy?.close();
+      await app.close();
+      process.exit(0);
+    })();
   };
   process.once("SIGTERM", shutdown);
   process.once("SIGINT", shutdown);

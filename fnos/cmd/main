@@ -5,6 +5,11 @@ export PATH="/var/apps/nodejs_v24/target/bin:${PATH}"
 APP_DIR="${TRIM_APPDEST}/server"
 DATA_DIR="${TRIM_PKGVAR}"
 SOCKET_PATH="${TRIM_APPDEST}/app.sock"
+PORT_FILE="${TRIM_PKGETC}/port"
+LISTEN_PORT="${wizard_port:-${TRIM_SERVICE_PORT:-2501}}"
+if [ -r "${PORT_FILE}" ]; then
+  LISTEN_PORT="$(head -n 1 "${PORT_FILE}" | tr -d '[:space:]')"
+fi
 LOG_FILE="${TRIM_PKGVAR}/app.log"
 PID_FILE="${TRIM_PKGVAR}/app.pid"
 
@@ -31,16 +36,28 @@ start_app() {
   fi
 
   mkdir -p "${DATA_DIR}"
+  case "${LISTEN_PORT}" in
+    ''|*[!0-9]*)
+      printf '%s\n' "外部访问端口不合法，请重新配置。" > "${TRIM_TEMP_LOGFILE}"
+      return 1
+      ;;
+  esac
+  if [ "${LISTEN_PORT}" -lt 1 ] || [ "${LISTEN_PORT}" -gt 65535 ]; then
+    printf '%s\n' "外部访问端口必须是 1 到 65535。" > "${TRIM_TEMP_LOGFILE}"
+    return 1
+  fi
   rm -f "${SOCKET_PATH}"
   cd "${APP_DIR}" || exit 1
   DATA_DIR="${DATA_DIR}" \
     STATIC_DIR="${APP_DIR}/ui" \
     GATEWAY_PREFIX="/app/yeomai-sync" \
     SOCKET_PATH="${SOCKET_PATH}" \
+    HOST="0.0.0.0" \
+    PORT="${LISTEN_PORT}" \
     COOKIE_SECURE=1 \
     TRUST_PROXY=1 \
     NODE_ENV=production \
-    node dist/server.js >> "${LOG_FILE}" 2>&1 &
+    node "${APP_DIR}/dist/server.js" >> "${LOG_FILE}" 2>&1 &
   echo "$!" > "${PID_FILE}"
 
   local count=0

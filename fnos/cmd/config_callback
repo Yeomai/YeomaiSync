@@ -1,3 +1,23 @@
 #!/bin/bash
+set -euo pipefail
 
+if [ -z "${wizard_port:-}" ]; then
+  exit 0
+fi
+
+case "${wizard_port}" in
+  *[!0-9]*)
+    printf '%s\n' "外部访问端口不合法，请重新配置。" > "${TRIM_TEMP_LOGFILE}"
+    exit 1
+    ;;
+esac
+if [ "${wizard_port}" -lt 1 ] || [ "${wizard_port}" -gt 65535 ]; then
+  printf '%s\n' "外部访问端口必须是 1 到 65535。" > "${TRIM_TEMP_LOGFILE}"
+  exit 1
+fi
+
+PORT_FILE="${TRIM_PKGETC}/port"
+printf '%s\n' "${wizard_port}" > "${PORT_FILE}.tmp"
+chmod 644 "${PORT_FILE}.tmp"
+mv "${PORT_FILE}.tmp" "${PORT_FILE}"
 exit 0

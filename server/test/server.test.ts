@@ -8,7 +8,7 @@ import type { FastifyInstance } from "fastify";
 import WebSocket from "ws";
 import { createSession, sessionFromToken, setAccount } from "../src/auth.js";
 import { openDatabase } from "../src/db.js";
-import { buildServer } from "../src/server.js";
+import { buildServer, listenTcpProxy } from "../src/server.js";
 
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -130,6 +130,7 @@ test("serves the UI and API under the unified gateway prefix", async () => {
     config: {
       dataDir: path.join(directory, "data"),
       gatewayPrefix: "/app/yeomai-sync",
+      port: 2501,
       staticDir,
       rateLimitMax: 1000,
     },
@@ -153,6 +154,34 @@ test("serves the UI and API under the unified gateway prefix", async () => {
   }
 });
 
+test("proxies direct TCP clients to the unified gateway socket", async () => {
+  const directory = await fs.promises.mkdtemp(
+    path.join(os.tmpdir(), "yeomai-sync-tcp-proxy-"),
+  );
+  const socketPath = path.join(directory, "app.sock");
+  const gatewayApp = await buildServer({
+    config: {
+      dataDir: path.join(directory, "data"),
+      gatewayPrefix: "/app/yeomai-sync",
+      rateLimitMax: 1000,
+    },
+  });
+  let proxy: Awaited<ReturnType<typeof listenTcpProxy>> | undefined;
+  try {
+    await gatewayApp.listen({ path: socketPath });
+    proxy = await listenTcpProxy("127.0.0.1", 0, socketPath);
+    const response = await fetch(
+      `http://127.0.0.1:${proxy.port}/api/v1/health`,
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true });
+  } finally {
+    await proxy?.close();
+    await gatewayApp.close();
+    await fs.promises.rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("web session cookie authenticates WebSocket connections", async () => {
   const response = await fetch(`${baseUrl}/api/v1/auth/login`, {
     method: "POST",
@@ -163,6 +192,34 @@ test("web session cookie authenticates WebSocket connections", async () => {
   assert(cookie);
   const socket = new WebSocket(`${baseUrl}/ws`, {
     headers: { Cookie: cookie },
+  });
+  const ready = await new Promise<{ type: string }>((resolve, reject) => {
+    socket.once("message", (data) => {
+      resolve(JSON.parse(data.toString()) as { type: string });
+    });
+    socket.once("error", reject);
+  });
+  assert.equal(ready.type, "ready");
+  await new Promise<void>((resolve) => {
+    socket.once("close", () => resolve());
+    socket.close();
+  });
+});
+
+test("allows WebSocket upgrades forwarded by the fnOS gateway", async () => {
+  const response = await fetch(`${baseUrl}/api/v1/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "owner", password: "test-password" }),
+  });
+  const cookie = response.headers.get("set-cookie")?.split(";")[0];
+  assert(cookie);
+  const socket = new WebSocket(`${baseUrl}/ws`, {
+    headers: {
+      Cookie: cookie,
+      Origin: "https://yeomai.fnos.net",
+      "X-Trim-Userid": "1000",
+    },
   });
   const ready = await new Promise<{ type: string }>((resolve, reject) => {
     socket.once("message", (data) => {

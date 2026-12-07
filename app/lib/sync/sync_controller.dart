@@ -69,23 +69,23 @@ class SyncController extends Notifier<SyncState> {
     );
     ref.onDispose(_dispose);
     Future<void>.microtask(_bootstrap);
-    return SyncState(serverUrl: ApiClient.defaultServerUrl());
+    return SyncState(serverUrl: ApiClient.defaultDisplayServerUrl());
   }
 
   Future<void> _bootstrap() async {
     try {
       final savedServer = await _session.savedServer();
-      final serverUrl = kIsWeb
+      final apiServerUrl = kIsWeb
           ? ApiClient.defaultServerUrl()
           : savedServer ?? ApiClient.defaultServerUrl();
-      _api = ApiClient(baseUrl: serverUrl, credentials: CredentialStore());
+      _api = ApiClient(baseUrl: apiServerUrl, credentials: CredentialStore());
       _session = SessionService(_api);
       _outbox = OutboxService(queue: _queue, api: _api);
       _attachments = AttachmentService(_api);
       final persistent = await _queue.ensurePersistent();
       final pending = await _queue.loadAll();
       state = state.copyWith(
-        serverUrl: serverUrl,
+        serverUrl: ApiClient.defaultDisplayServerUrl(),
         pending: pending,
         pendingStatus: {
           for (final item in pending)
@@ -138,12 +138,14 @@ class SyncController extends Notifier<SyncState> {
         clearError: true,
         serverUrl: normalized,
       );
-      _api = ApiClient(baseUrl: normalized, credentials: CredentialStore());
+      // Web 在浏览器中运行，必须通过当前 NAS 的同源网关访问服务端。
+      final apiServerUrl = kIsWeb ? ApiClient.defaultServerUrl() : normalized;
+      _api = ApiClient(baseUrl: apiServerUrl, credentials: CredentialStore());
       _session = SessionService(_api);
       _outbox = OutboxService(queue: _queue, api: _api);
       _attachments = AttachmentService(_api);
       final resolvedUsername = await _session.login(
-        normalized,
+        apiServerUrl,
         username,
         password,
       );

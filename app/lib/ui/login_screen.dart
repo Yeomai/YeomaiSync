@@ -15,6 +15,7 @@ class LoginScreen extends ConsumerStatefulWidget {
 class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _server;
+  late final bool _fnosGateway;
   final _username = TextEditingController();
   final _password = TextEditingController();
   bool _obscure = true;
@@ -22,8 +23,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   @override
   void initState() {
     super.initState();
+    _fnosGateway = kIsWeb && ApiClient.isFnosGatewayPage(Uri.base);
     _server = TextEditingController(
-      text: ref.read(syncControllerProvider).serverUrl,
+      text: _fnosGateway
+          ? '飞牛统一网关'
+          : ref.read(syncControllerProvider).serverUrl,
     );
   }
 
@@ -39,7 +43,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     if (!(_formKey.currentState?.validate() ?? false)) return;
     await ref
         .read(syncControllerProvider.notifier)
-        .login(_server.text, _username.text.trim(), _password.text);
+        .login(
+          _fnosGateway ? ApiClient.defaultDisplayServerUrl() : _server.text,
+          _username.text.trim(),
+          _password.text,
+        );
   }
 
   @override
@@ -105,6 +113,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             prefixIcon: Icon(Icons.dns_outlined),
                           ),
                           validator: (value) {
+                            if (_fnosGateway) return null;
                             try {
                               ApiClient.normalizeServerUrl(value ?? '');
                               return null;
@@ -181,4 +190,3 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     );
   }
 }
-

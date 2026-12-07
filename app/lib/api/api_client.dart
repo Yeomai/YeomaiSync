@@ -45,9 +45,24 @@ class ApiClient {
     return 'http://127.0.0.1:2501';
   }
 
+  static String defaultDisplayServerUrl() =>
+      kIsWeb ? displayServerUrlFromPage(Uri.base) : defaultServerUrl();
+
   static String serverUrlFromPage(Uri page) {
     final path = page.path.replaceFirst(RegExp(r'/+$'), '');
     return path.isEmpty || path == '/' ? page.origin : '${page.origin}$path';
+  }
+
+  static String displayServerUrlFromPage(Uri page) {
+    if (isFnosGatewayPage(page)) {
+      return 'http://127.0.0.1:2501';
+    }
+    return serverUrlFromPage(page);
+  }
+
+  static bool isFnosGatewayPage(Uri page) {
+    final path = page.path.replaceFirst(RegExp(r'/+$'), '');
+    return path == '/app/yeomai-sync' || path.startsWith('/app/yeomai-sync/');
   }
 
   static String normalizeServerUrl(String value) {
