@@ -660,6 +660,19 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
     logger: options.logger ? { level: process.env.LOG_LEVEL ?? "info" } : false,
     trustProxy: config.trustProxy,
     bodyLimit: 1024 * 1024,
+    rewriteUrl: (request) => {
+      const url = request.url ?? "/";
+      const queryIndex = url.indexOf("?");
+      const pathname = queryIndex === -1 ? url : url.slice(0, queryIndex);
+      if (
+        pathname !== config.gatewayPrefix &&
+        !pathname.startsWith(`${config.gatewayPrefix}/`)
+      ) {
+        return url;
+      }
+      const suffix = queryIndex === -1 ? "" : url.slice(queryIndex);
+      return (pathname.slice(config.gatewayPrefix.length) || "/") + suffix;
+    },
   });
 
   await app.register(cookie);
@@ -673,8 +686,9 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
     await app.register(staticFiles, {
       root: config.staticDir,
       prefix: "/",
-      wildcard: false,
+      wildcard: true,
     });
+    app.get("/", (_request, reply) => reply.sendFile("index.html"));
   }
   app.addContentTypeParser(
     "application/octet-stream",
@@ -1908,10 +1922,9 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
       const origin = request.headers.origin;
       if (origin) {
         try {
-          const requestOrigin = `${request.protocol}://${request.host}`;
           if (
             new URL(origin).origin !== new URL(config.publicOrigin).origin &&
-            new URL(origin).origin !== new URL(requestOrigin).origin
+            new URL(origin).host !== request.host
           ) {
             socket.close(1008, "forbidden origin");
             return;
@@ -1955,7 +1968,15 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
 async function start(): Promise<void> {
   const config = loadConfig();
   const app = await buildServer({ config, logger: true });
-  await app.listen({ host: config.host, port: config.port });
+  const socketPath = process.env.SOCKET_PATH;
+  await app.listen(
+    socketPath ? { path: socketPath } : { host: config.host, port: config.port },
+  );
+  const shutdown = (): void => {
+    void app.close().finally(() => process.exit(0));
+  };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
 }
 
 const isMain = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;

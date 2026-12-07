@@ -3,6 +3,7 @@ import path from "node:path";
 export type Config = {
   host: string;
   port: number;
+  gatewayPrefix: string;
   dataDir: string;
   publicOrigin: string;
   trustProxy: boolean | string | string[];
@@ -34,6 +35,14 @@ function trustProxySetting(value: string | undefined): boolean | string {
   return value;
 }
 
+function gatewayPrefixSetting(value: string | undefined): string {
+  const prefix = (value ?? "").trim().replace(/\/+$/, "");
+  if (prefix && !/^\/app\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(prefix)) {
+    throw new Error("GATEWAY_PREFIX must be empty or start with /app/");
+  }
+  return prefix;
+}
+
 export function loadConfig(overrides: Partial<Config> = {}): Config {
   const dataDir = path.resolve(
     overrides.dataDir ?? process.env.DATA_DIR ?? path.resolve(process.cwd(), "data"),
@@ -41,6 +50,9 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
   return {
     host: overrides.host ?? process.env.HOST ?? "127.0.0.1",
     port: overrides.port ?? integer("PORT", 2501),
+    gatewayPrefix: gatewayPrefixSetting(
+      overrides.gatewayPrefix ?? process.env.GATEWAY_PREFIX,
+    ),
     dataDir,
     publicOrigin:
       overrides.publicOrigin ?? process.env.PUBLIC_ORIGIN ?? "http://127.0.0.1:2501",

@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "yeomai-sync.main": {
+      "title": "Yeomai Sync",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/yeomai-sync",
+      "gatewaySocket": "app.sock",
+      "url": "/app/yeomai-sync",
+      "allUsers": true
+    }
+  }
+}

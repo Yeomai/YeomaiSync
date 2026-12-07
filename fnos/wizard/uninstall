@@ -1,0 +1,23 @@
+[
+  {
+    "stepTitle": "卸载 Yeomai Sync",
+    "items": [
+      {
+        "type": "radio",
+        "field": "wizard_remove_data",
+        "label": "应用数据",
+        "initValue": "false",
+        "options": [
+          {
+            "label": "保留消息、附件和账号数据",
+            "value": "false"
+          },
+          {
+            "label": "删除全部应用数据",
+            "value": "true"
+          }
+        ]
+      }
+    ]
+  }
+]

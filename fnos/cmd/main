@@ -1,0 +1,95 @@
+#!/bin/bash
+set -u
+
+export PATH="/var/apps/nodejs_v24/target/bin:${PATH}"
+APP_DIR="${TRIM_APPDEST}/server"
+DATA_DIR="${TRIM_PKGVAR}"
+SOCKET_PATH="${TRIM_APPDEST}/app.sock"
+LOG_FILE="${TRIM_PKGVAR}/app.log"
+PID_FILE="${TRIM_PKGVAR}/app.pid"
+
+check_process() {
+  local pid="$1"
+  [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null || return 1
+  tr '\0' ' ' < "/proc/${pid}/cmdline" | grep -Fq "${APP_DIR}/dist/server.js"
+}
+
+status_app() {
+  [ -f "${PID_FILE}" ] || return 1
+  local pid
+  pid="$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')"
+  if check_process "${pid}"; then
+    return 0
+  fi
+  rm -f "${PID_FILE}"
+  return 1
+}
+
+start_app() {
+  if status_app; then
+    return 0
+  fi
+
+  mkdir -p "${DATA_DIR}"
+  rm -f "${SOCKET_PATH}"
+  cd "${APP_DIR}" || exit 1
+  DATA_DIR="${DATA_DIR}" \
+    STATIC_DIR="${APP_DIR}/ui" \
+    GATEWAY_PREFIX="/app/yeomai-sync" \
+    SOCKET_PATH="${SOCKET_PATH}" \
+    COOKIE_SECURE=1 \
+    TRUST_PROXY=1 \
+    NODE_ENV=production \
+    node dist/server.js >> "${LOG_FILE}" 2>&1 &
+  echo "$!" > "${PID_FILE}"
+
+  local count=0
+  while [ "${count}" -lt 40 ]; do
+    if status_app && [ -S "${SOCKET_PATH}" ]; then
+      return 0
+    fi
+    sleep 0.25
+    count=$((count + 1))
+  done
+
+  printf '%s\n' "Yeomai Sync 启动失败，请查看应用日志。" > "${TRIM_TEMP_LOGFILE}"
+  return 1
+}
+
+stop_app() {
+  if ! status_app; then
+    rm -f "${SOCKET_PATH}"
+    return 0
+  fi
+
+  local pid count=0
+  pid="$(head -n 1 "${PID_FILE}" | tr -d '[:space:]')"
+  kill -TERM "${pid}" 2>/dev/null || true
+  while check_process "${pid}" && [ "${count}" -lt 20 ]; do
+    sleep 0.25
+    count=$((count + 1))
+  done
+  if check_process "${pid}"; then
+    kill -KILL "${pid}" 2>/dev/null || true
+  fi
+  rm -f "${PID_FILE}" "${SOCKET_PATH}"
+}
+
+case "${1:-}" in
+  start)
+    start_app
+    ;;
+  stop)
+    stop_app
+    ;;
+  status)
+    if status_app && [ -S "${SOCKET_PATH}" ]; then
+      exit 0
+    fi
+    exit 3
+    ;;
+  *)
+    printf '%s\n' "未知操作：${1:-}" > "${TRIM_TEMP_LOGFILE}"
+    exit 1
+    ;;
+esac

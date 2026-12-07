@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+
+if [ "${wizard_remove_data:-false}" != "true" ]; then
+  exit 0
+fi
+
+case "${TRIM_PKGVAR}" in
+  */@appdata/yeomai-sync)
+    rm -rf -- "${TRIM_PKGVAR}"
+    ;;
+  *)
+    printf '%s\n' "应用数据路径异常，已取消删除。" > "${TRIM_TEMP_LOGFILE}"
+    exit 1
+    ;;
+esac

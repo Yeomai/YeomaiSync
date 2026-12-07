@@ -1,0 +1,21 @@
+appname=yeomai-sync
+version=1.0.5
+display_name=Yeomai Sync
+desc=跨设备文字与文件同步
+source=thirdparty
+platform=all
+
+maintainer=Yeomai
+maintainer_url=https://github.com/Yeomai/YeomaiSync
+distributor=Yeomai
+distributor_url=https://github.com/Yeomai/YeomaiSync
+
+os_min_version=1.1.3100
+install_dep_apps=nodejs_v24
+
+desktop_uidir=ui
+desktop_applaunchname=yeomai-sync.main
+
+ctl_stop=true
+checkport=false
+disable_authorization_path=true

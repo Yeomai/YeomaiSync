@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+
+export PATH="/var/apps/nodejs_v24/target/bin:${PATH}"
+APP_DIR="${TRIM_APPDEST}/server"
+LOG_FILE="${TRIM_PKGVAR}/app.log"
+
+if [ -z "${wizard_account_username:-}" ] || [ -z "${wizard_account_password:-}" ]; then
+  printf '%s\n' "缺少 Yeomai Sync 账号或密码，请重新安装。" > "${TRIM_TEMP_LOGFILE}"
+  exit 1
+fi
+
+mkdir -p "${TRIM_PKGVAR}"
+cd "${APP_DIR}"
+if ! DATA_DIR="${TRIM_PKGVAR}" YEO_ACCOUNT_PASSWORD="${wizard_account_password}" \
+  node dist/account-cli.js set "${wizard_account_username}" >> "${LOG_FILE}" 2>&1; then
+  printf '%s\n' "初始化账号失败，请检查应用日志。" > "${TRIM_TEMP_LOGFILE}"
+  exit 1
+fi
+
+if [ "$(id -u)" = "0" ]; then
+  chown -R "${TRIM_UID}:${TRIM_GID}" "${TRIM_PKGVAR}"
+fi
+exit 0

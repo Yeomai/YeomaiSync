@@ -119,6 +119,40 @@ test("web login sets an HttpOnly cookie", async () => {
   assert.match(session.headers.get("set-cookie") ?? "", /Max-Age=34560000/i);
 });
 
+test("serves the UI and API under the unified gateway prefix", async () => {
+  const directory = await fs.promises.mkdtemp(
+    path.join(os.tmpdir(), "yeomai-sync-gateway-"),
+  );
+  const staticDir = path.join(directory, "ui");
+  await fs.promises.mkdir(staticDir);
+  await fs.promises.writeFile(path.join(staticDir, "index.html"), "<h1>gateway</h1>");
+  const gatewayApp = await buildServer({
+    config: {
+      dataDir: path.join(directory, "data"),
+      gatewayPrefix: "/app/yeomai-sync",
+      staticDir,
+      rateLimitMax: 1000,
+    },
+  });
+  try {
+    const health = await gatewayApp.inject({
+      method: "GET",
+      url: "/app/yeomai-sync/api/v1/health",
+    });
+    assert.equal(health.statusCode, 200);
+    assert.deepEqual(health.json(), { ok: true });
+    const page = await gatewayApp.inject({
+      method: "GET",
+      url: "/app/yeomai-sync",
+    });
+    assert.equal(page.statusCode, 200);
+    assert.match(page.body, /gateway/);
+  } finally {
+    await gatewayApp.close();
+    await fs.promises.rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("web session cookie authenticates WebSocket connections", async () => {
   const response = await fetch(`${baseUrl}/api/v1/auth/login`, {
     method: "POST",
@@ -137,7 +171,10 @@ test("web session cookie authenticates WebSocket connections", async () => {
     socket.once("error", reject);
   });
   assert.equal(ready.type, "ready");
-  socket.close();
+  await new Promise<void>((resolve) => {
+    socket.once("close", () => resolve());
+    socket.close();
+  });
 });
 
 test("device login is unavailable to browser origins", async () => {

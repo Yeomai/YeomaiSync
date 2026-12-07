@@ -1,0 +1,43 @@
+[
+  {
+    "stepTitle": "初始化 Yeomai Sync",
+    "items": [
+      {
+        "type": "text",
+        "field": "wizard_account_username",
+        "label": "账号",
+        "initValue": "owner",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入账号"
+          },
+          {
+            "max": 100,
+            "message": "账号不能超过 100 个字符"
+          }
+        ]
+      },
+      {
+        "type": "password",
+        "field": "wizard_account_password",
+        "label": "密码",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入密码"
+          },
+          {
+            "min": 8,
+            "max": 200,
+            "message": "密码长度必须为 8 到 200 个字符"
+          }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "账号仅用于 Yeomai Sync 登录，密码不会写入应用包或日志。"
+      }
+    ]
+  }
+]
