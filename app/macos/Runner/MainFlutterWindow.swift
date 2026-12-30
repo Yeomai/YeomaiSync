@@ -135,6 +135,9 @@ class MainFlutterWindow: NSWindow {
 }
 
 private final class MicOutput {
+  private var preview: MicOutput?
+  private let local: Bool
+  init(local: Bool = false) { self.local = local }
   private var engine: AVAudioEngine?
   private var player: AVAudioPlayerNode?
   private let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
@@ -146,7 +149,7 @@ private final class MicOutput {
   private var lastRecovery: TimeInterval = 0
   private var outputID = AudioDeviceID(0)
 
-  private func routedToBlackHole() -> Bool {
+  private func routeMatches() -> Bool {
     guard let unit = engine?.outputNode.audioUnit else { return false }
     var id = AudioDeviceID(0)
     var size = UInt32(MemoryLayout.size(ofValue: id))
@@ -162,6 +165,14 @@ private final class MicOutput {
       do {
         switch call.method {
         case "available": return result(self.virtualDevice() != nil)
+        case "preview":
+          self.preview?.stop()
+          self.preview = nil
+          if call.arguments as? Bool == true {
+            let output = MicOutput(local: true)
+            try output.start()
+            self.preview = output
+          }
         case "start":
           self.rendered = 0
           self.dropped = 0
@@ -171,14 +182,25 @@ private final class MicOutput {
         case "stats":
           return result([self.rendered, self.dropped, self.recoveries])
         case "restart": try self.start()
-        case "stop": self.stop()
+        case "stop":
+          self.preview?.stop()
+          self.preview = nil
+          self.stop()
         case "write":
-          if let data = call.arguments as? FlutterStandardTypedData { try self.write(data.data) }
+          if let data = call.arguments as? FlutterStandardTypedData {
+            try self.write(data.data)
+            do { try self.preview?.write(data.data) }
+            catch {
+              self.preview?.stop()
+              self.preview = nil
+              return result(false)
+            }
+          }
         default: return result(FlutterMethodNotImplemented)
         }
         result(nil)
       } catch {
-        self.stop()
+        if call.method != "preview" { self.stop() }
         result(FlutterError(code: "output", message: error.localizedDescription, details: nil))
       }
     }
@@ -205,7 +227,18 @@ private final class MicOutput {
   private func start() throws {
     stop()
     let audio = AVAudioEngine()
-    guard var device = virtualDevice(), let unit = audio.outputNode.audioUnit,
+    guard let unit = audio.outputNode.audioUnit else { throw NSError(domain: "audio", code: 1) }
+    var device = AudioDeviceID(0)
+    if local {
+      var size = UInt32(MemoryLayout.size(ofValue: device))
+      guard AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+        kAudioUnitScope_Global, 0, &device, &size) == noErr,
+        device != 0, device != virtualDevice() else { throw NSError(domain: "preview", code: 1) }
+    } else {
+      guard let target = virtualDevice() else { throw NSError(domain: "BlackHole", code: 1) }
+      device = target
+    }
+    guard
       AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
         0, &device, UInt32(MemoryLayout<AudioDeviceID>.size)) == noErr
     else { throw NSError(domain: "BlackHole", code: 1) }
@@ -216,7 +249,7 @@ private final class MicOutput {
     outputID = device
     engine = audio
     player = node
-    guard routedToBlackHole() else { stop(); throw NSError(domain: "BlackHole", code: 3) }
+    guard routeMatches() else { stop(); throw NSError(domain: "BlackHole", code: 3) }
     lastProgress = ProcessInfo.processInfo.systemUptime
     node.play()
   }
@@ -232,8 +265,8 @@ private final class MicOutput {
   private func write(_ bytes: Data) throws {
     let now = ProcessInfo.processInfo.systemUptime
     let stalled = queued > 0 && now - lastProgress > 0.8
-    if stalled || engine?.isRunning != true || player?.isPlaying != true || !routedToBlackHole() {
-      guard now - lastRecovery > 1 else { throw NSError(domain: "BlackHole", code: 4) }
+    if stalled || engine?.isRunning != true || player?.isPlaying != true || !routeMatches() {
+      guard !local, now - lastRecovery > 1 else { throw NSError(domain: "BlackHole", code: 4) }
       lastRecovery = now
       recoveries += 1
       try start()

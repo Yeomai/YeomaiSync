@@ -38,6 +38,40 @@ class Microphone extends ChangeNotifier {
   bool get listening => _listener?.readyState == WebSocket.open;
   static const native = MethodChannel('yeomai/audio');
   final bool desktop;
+  int volume = 100;
+  bool preview = false;
+  bool switching = false;
+  String? previewError;
+
+  void setVolume(int value) {
+    volume = value.clamp(0, 200);
+    notifyListeners();
+  }
+
+  Future<void> setPreview(bool enabled) async {
+    if (!desktop || stage != MicStage.live || switching) return;
+    final epoch = _epoch;
+    switching = true;
+    previewError = null;
+    notifyListeners();
+    try {
+      await native.invokeMethod<void>('preview', enabled);
+      if (epoch == _epoch) preview = enabled;
+    } catch (_) {
+      if (epoch == _epoch) _previewFailed();
+    } finally {
+      if (epoch == _epoch) {
+        switching = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  void _previewFailed() {
+    preview = false;
+    previewError = '试听不可用，请将系统默认输出设为耳机或扬声器后重试。';
+  }
+
   final level = ValueNotifier<double>(0);
   final outputStatus = ValueNotifier<({String? warning, String detail})>((
     warning: null,
@@ -47,7 +81,7 @@ class Microphone extends ChangeNotifier {
   int _received = 0;
   bool get macOutput => desktop && Platform.isMacOS;
   Future<bool?> outputAvailable() async {
-    if (!macOutput) return null;
+    if (!desktop) return null;
     try {
       return await native.invokeMethod<bool>('available');
     } catch (_) {
@@ -391,7 +425,18 @@ class Microphone extends ChangeNotifier {
         if (!muted) {
           _received++;
           _meter(pcm);
-          await native.invokeMethod('write', pcm);
+          if (volume != 100) {
+            final samples = ByteData.sublistView(pcm);
+            for (var i = 0; i + 1 < pcm.length; i += 2) {
+              final scaled = samples.getInt16(i, Endian.little) * volume ~/ 100;
+              samples.setInt16(i, scaled.clamp(-32768, 32767), Endian.little);
+            }
+          }
+          final ok = await native.invokeMethod<bool>('write', pcm);
+          if (epoch == _epoch && ok == false) {
+            _previewFailed();
+            notifyListeners();
+          }
         }
       }
     } catch (_) {
@@ -568,6 +613,8 @@ class Microphone extends ChangeNotifier {
     peer = null;
     stage = MicStage.idle;
     muted = false;
+    preview = switching = false;
+    previewError = null;
     error = message;
     _clearMeter();
     _show();

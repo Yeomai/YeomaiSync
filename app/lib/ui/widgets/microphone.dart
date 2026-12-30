@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../microphone/mic_io.dart';
 import '../../sync/sync_controller.dart';
@@ -190,10 +191,25 @@ class _Panel extends ConsumerStatefulWidget {
 
 class _PanelState extends ConsumerState<_Panel> {
   String? selected;
-  late final deviceReady = _mic.outputAvailable();
+  late Future<bool?> deviceReady = _mic.outputAvailable();
+  AppLifecycleListener? lifecycle;
+
+  @override
+  void dispose() {
+    lifecycle?.dispose();
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
+    if (_mic.desktop) {
+      lifecycle = AppLifecycleListener(
+        onResume: () {
+          if (mounted) setState(() => deviceReady = _mic.outputAvailable());
+        },
+      );
+    }
     SharedPreferences.getInstance().then((p) {
       if (mounted && selected == null) {
         setState(() => selected = p.getString('lastMicDevice'));
@@ -270,6 +286,34 @@ class _PanelState extends ConsumerState<_Panel> {
                     ),
                   ),
                 ),
+              if (_mic.desktop && _mic.stage == MicStage.live) ...[
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('本机试听'),
+                  subtitle: _mic.previewError == null
+                      ? null
+                      : Text(_mic.previewError!),
+                  value: _mic.preview,
+                  onChanged: _mic.switching ? null : _mic.setPreview,
+                ),
+                Row(
+                  children: [
+                    const Expanded(child: Text('输出音量')),
+                    Text('${_mic.volume}%'),
+                    TextButton(
+                      onPressed: () => _mic.setVolume(100),
+                      child: const Text('重置'),
+                    ),
+                  ],
+                ),
+                Slider(
+                  value: _mic.volume.toDouble(),
+                  max: 200,
+                  divisions: 200,
+                  label: '${_mic.volume}%',
+                  onChanged: (v) => _mic.setVolume(v.round()),
+                ),
+              ],
             ] else if (!_mic.desktop) ...[
               if (target == null) const Text('暂无在线电脑'),
               for (final d in devices)
@@ -330,56 +374,68 @@ class _PanelState extends ConsumerState<_Panel> {
                     ? '中继连接中'
                     : '中继未就绪',
               ),
-            if (_mic.desktop &&
-                _mic.stage != MicStage.live &&
-                _mic.error == null)
+            if (_mic.desktop && _mic.stage != MicStage.live)
               FutureBuilder<bool?>(
                 future: deviceReady,
-                builder: (c, s) => s.data == false
-                    ? Text(
-                        '未检测到 BlackHole 2ch',
-                        style: TextStyle(color: colors.error),
-                      )
-                    : const SizedBox.shrink(),
+                builder: (context, snapshot) {
+                  if (snapshot.data != false) return const SizedBox.shrink();
+                  final mac = _mic.macOutput;
+                  return TextButton(
+                    onPressed: () async {
+                      try {
+                        if (await launchUrl(
+                          Uri.parse(
+                            mac
+                                ? 'https://existential.audio/downloads/BlackHole2ch-0.7.1.pkg'
+                                : 'https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip',
+                          ),
+                          mode: LaunchMode.externalApplication,
+                        )) {
+                          return;
+                        }
+                      } catch (_) {
+                        // Show the same message when the platform has no browser.
+                      }
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('无法打开浏览器')),
+                        );
+                      }
+                    },
+                    child: Text(
+                      mac ? '点击下载安装 BlackHole 2ch' : '点击下载安装 VB-CABLE',
+                    ),
+                  );
+                },
               ),
-            if (_mic.desktop && _mic.stage == MicStage.live)
+            if (_mic.macOutput && _mic.stage == MicStage.live)
               Center(
-                child: _mic.macOutput
-                    ? ValueListenableBuilder<
-                        ({String? warning, String detail})
-                      >(
-                        valueListenable: _mic.outputStatus,
-                        builder: (c, status, _) => Column(
-                          children: [
-                            if (!_mic.muted && status.warning != null)
-                              Text(
-                                status.warning!,
-                                style: TextStyle(color: colors.error),
-                              ),
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Tooltip(
-                                  message: status.detail,
-                                  child: Text(
-                                    _mic.input,
-                                    style: Theme.of(c).textTheme.bodySmall,
-                                  ),
-                                ),
-                                IconButton(
-                                  tooltip: '重新打开音频输出',
-                                  onPressed: _mic.restartOutput,
-                                  icon: const Icon(
-                                    Icons.refresh_rounded,
-                                    size: 20,
-                                  ),
-                                ),
-                              ],
+                child:
+                    ValueListenableBuilder<({String? warning, String detail})>(
+                      valueListenable: _mic.outputStatus,
+                      builder: (c, status, _) => Column(
+                        children: [
+                          if (!_mic.muted && status.warning != null)
+                            Text(
+                              status.warning!,
+                              style: TextStyle(color: colors.error),
                             ),
-                          ],
-                        ),
-                      )
-                    : Text(_mic.input, style: Theme.of(c).textTheme.bodySmall),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                tooltip: '重新打开音频输出\n${status.detail}',
+                                onPressed: _mic.restartOutput,
+                                icon: const Icon(
+                                  Icons.refresh_rounded,
+                                  size: 20,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
               ),
             if (_mic.active) Center(child: _buttons(c)),
           ],

@@ -38,8 +38,10 @@ void main() {
         final messenger =
             TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
         final writes = <Uint8List>[];
+        final previews = <bool>[];
         var starts = 0;
         messenger.setMockMethodCallHandler(Microphone.native, (call) async {
+          if (call.method == 'preview') previews.add(call.arguments as bool);
           if (call.method == 'start') starts++;
           if (call.method == 'write') writes.add(call.arguments as Uint8List);
           return null;
@@ -147,6 +149,21 @@ void main() {
         phone.toggle();
         await until(() => !pc.muted);
         expect(writes, hasLength(1));
+        expect(pc.preview, isFalse);
+        await pc.setPreview(true);
+        expect(pc.preview, isTrue);
+        pc.setVolume(200);
+        pcm.setAll(0, [0, 64, 0, 128, 10, 0]);
+        await send();
+        await until(() => writes.length == 2);
+        expect(writes.last.take(6), [255, 127, 0, 128, 20, 0]);
+        await pc.setPreview(false);
+        expect(previews, [true, false]);
+        pc.setVolume(0);
+        await send();
+        await until(() => writes.length == 3);
+        expect(writes.last, everyElement(0));
+        await pc.setPreview(true);
         if (relay) {
           pc.update([]);
           expect(pc.error, '设备已离线或身份已变更');
@@ -154,6 +171,7 @@ void main() {
           pc.end();
         }
         await call.timeout(const Duration(seconds: 3));
+        expect(pc.preview, isFalse);
         expect(phone.active, isFalse);
       },
     );
