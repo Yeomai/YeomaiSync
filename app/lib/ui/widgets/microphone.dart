@@ -350,11 +350,6 @@ class _PanelState extends ConsumerState<_Panel> {
                 ),
               if (target != null) ...[
                 const SizedBox(height: 12),
-                Text(
-                  '确认后开麦，中继可能使用移动流量',
-                  style: Theme.of(c).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 12),
                 FilledButton(
                   onPressed: () {
                     SharedPreferences.getInstance().then(
