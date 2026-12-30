@@ -1,5 +1,5 @@
 appname=yeomai-sync
-version=1.0.5
+version=1.0.6
 display_name=Yeomai Sync
 desc="""
 Yeomai Sync 是一款单账号跨设备同步工具。

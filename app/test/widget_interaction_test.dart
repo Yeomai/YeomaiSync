@@ -67,7 +67,7 @@ void main() {
 
     await tester.tap(find.byTooltip('更多'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('关于 1.0.5+5'));
+    await tester.tap(find.text('关于 1.0.6+6'));
     await tester.pumpAndSettle();
 
     expect(opened, isTrue);

@@ -1,6 +1,6 @@
 #define MyAppName "YeomaiSync"
 #ifndef MyAppVersion
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.0.6"
 #endif
 #define MyAppPublisher "Yeomai"
 #define MyAppExeName "yeomai_sync.exe"
