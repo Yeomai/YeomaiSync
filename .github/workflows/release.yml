@@ -383,31 +383,12 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
-      - name: Remove legacy universal Android APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-          APP_VERSION: ${{ needs.version.outputs.app }}
-        run: |
-          gh release delete-asset "v${APP_VERSION}" \
-            "YeomaiSync-${APP_VERSION}-android.apk" \
-            --yes >/dev/null 2>&1 || true
       - name: Publish v${{ needs.version.outputs.app }}
         uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ needs.version.outputs.app }}
+          target_commitish: ${{ github.sha }}
           name: YeomaiSync v${{ needs.version.outputs.app }}
-          body: |
-            YeomaiSync v${{ needs.version.outputs.app }}
-
-            Release packages:
-            - Windows x64 installer
-            - macOS DMG
-            - Android APKs split by ABI (debug-signed; arm64-v8a recommended)
-            - iOS unsigned IPA
-            - fnOS FPK (signed)
-            - Server deployment bundle (Linux x64, Node.js 24, includes Web client)
-
-            Windows and macOS packages are unsigned. The iOS IPA must be signed before installation.
           files: release-assets/YeomaiSync-*
           fail_on_unmatched_files: true
           overwrite_files: true
@@ -416,3 +397,16 @@ jobs:
           make_latest: true
           generate_release_notes: true
           token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Remove legacy universal Android APK if present
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          APP_VERSION: ${{ needs.version.outputs.app }}
+        run: |
+          tag="v${APP_VERSION}"
+          legacy="YeomaiSync-${APP_VERSION}-android.apk"
+          assets="$(gh release view "$tag" --json assets --jq '.assets[].name')"
+          if grep -Fxq -- "$legacy" <<< "$assets"; then
+            gh release delete-asset "$tag" "$legacy" --yes
+          fi
