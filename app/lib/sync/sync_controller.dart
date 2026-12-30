@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 
 import '../api/api_client.dart';
 import '../api/credential_store.dart';
+import '../microphone/mic.dart';
 import '../model/device_presence.dart';
 import '../model/direct_transfer.dart';
 import '../model/login_session.dart';
@@ -207,6 +208,7 @@ class SyncController extends Notifier<SyncState> {
       );
       state = state.copyWith(username: resolvedUsername);
       _closeSocket();
+      await _initializeDirectNetwork();
       _connect();
       return null;
     } catch (error) {
@@ -248,7 +250,12 @@ class SyncController extends Notifier<SyncState> {
 
   Future<void> resume() async {
     if (!state.loggedIn) return;
-    if (!kIsWeb) {
+    // Focusing the approval dialog also resumes the app. Do not erase
+    // live presence or tear down the listener during an audio session.
+    if (!kIsWeb && Microphone.instance.active) {
+      _directNetwork.requestScan();
+      await _refreshDevices();
+    } else if (!kIsWeb) {
       await _directNetwork.stop();
       _localPeers.clear();
       _directInfo = null;
@@ -381,10 +388,18 @@ class SyncController extends Notifier<SyncState> {
 
   Future<void> _initializeDirectNetwork() async {
     if (kIsWeb || !state.loggedIn) return;
-    final preferences = await SharedPreferences.getInstance();
-    await _loadCachedDevices(preferences);
+    if (_knownDevices.isEmpty) {
+      final preferences = await SharedPreferences.getInstance();
+      if (_knownDevices.isEmpty) await _loadCachedDevices(preferences);
+    }
     try {
       final identity = await DeviceIdentity.load();
+      Microphone.instance.configure(
+        identity.id,
+        _api.websocketUrl(),
+        _api.token,
+      );
+      Microphone.instance.update(state.onlineDevices);
       _directInfo = await _directNetwork.start(
         deviceId: identity.id,
         deviceName: identity.name,
@@ -417,12 +432,13 @@ class SyncController extends Notifier<SyncState> {
   }
 
   Future<void> _registerDevice() async {
-    if (_registeringDevice || _directInfo == null || !state.loggedIn) return;
+    final registration = _directInfo ?? _directNetwork.registrationInfo;
+    if (_registeringDevice || registration == null || !state.loggedIn) return;
     _registeringDevice = true;
     try {
       await _api.registerDevice(
-        publicKey: _directInfo!.publicKey,
-        keyGeneration: _directInfo!.keyGeneration,
+        publicKey: registration.publicKey,
+        keyGeneration: registration.keyGeneration,
       );
     } catch (error) {
       if (error is ApiException && error.isUnauthorized) {
@@ -519,6 +535,7 @@ class SyncController extends Notifier<SyncState> {
             if (leftScore != rightScore) return rightScore.compareTo(leftScore);
             return (left.name ?? '').compareTo(right.name ?? '');
           });
+    Microphone.instance.update(values);
     state = state.copyWith(onlineDevices: values);
   }
 
@@ -550,7 +567,7 @@ class SyncController extends Notifier<SyncState> {
               : LocalNetworkState.onlineOnly,
           trustedAt: trustedAt,
         );
-        _knownDevices[device.id] = device;
+        _knownDevices.putIfAbsent(device.id, () => device);
       }
       _refreshVisibleDevices();
     } catch (error) {
@@ -908,6 +925,9 @@ class SyncController extends Notifier<SyncState> {
   void _onConnectionEvent(Map<String, dynamic> event) {
     switch (event['type']) {
       case 'ready':
+        if (!kIsWeb && event['audioRelay'] == 1) {
+          Microphone.instance.enableRelay();
+        }
         state = state.copyWith(clearError: true);
         unawaited(_registerDevice());
         unawaited(_refreshDevices());
@@ -1328,6 +1348,8 @@ class SyncController extends Notifier<SyncState> {
   }
 
   void _closeSocket() {
+    Microphone.instance.reset();
+    _knownDevices.clear();
     _connection.disconnect();
   }
 

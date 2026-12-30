@@ -9,6 +9,7 @@ class LocalDirectNetwork {
 
   final void Function(List<DirectPeer> peers) onPeersChanged;
   final void Function(DirectIncomingEvent event) onIncoming;
+  DirectLocalInfo? get registrationInfo => null;
   bool get supported => false;
   Map<String, Object?>? get discoveryDiagnostic => const {
     'supported': false,

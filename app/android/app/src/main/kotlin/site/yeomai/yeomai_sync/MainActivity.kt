@@ -12,6 +12,15 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity : FlutterActivity() {
+    private lateinit var mic: PhoneMic
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 4315) mic.permissionResult(grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+    }
+    override fun onDestroy() {
+        if (::mic.isInitialized) mic.stop()
+        super.onDestroy()
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (
@@ -24,6 +33,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        mic = PhoneMic(this, MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yeomai/audio"))
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             FILE_CHANNEL,

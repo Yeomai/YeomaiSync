@@ -1,3 +1,4 @@
+import { AudioRelay } from "./audio.js";
 import fs from "node:fs";
 import { createServer, connect, type Socket } from "node:net";
 import path from "node:path";
@@ -560,6 +561,7 @@ async function removeFile(filePath: string, log: FastifyInstance["log"]): Promis
 }
 
 function createWebSocketHub(app: FastifyInstance, db: DatabaseSync) {
+  const audio = new AudioRelay();
   const clients = new Map<WebSocket, string>();
   const alive = new Map<WebSocket, boolean>();
 
@@ -616,6 +618,7 @@ function createWebSocketHub(app: FastifyInstance, db: DatabaseSync) {
   }
 
   function disconnectSession(sessionId: string): void {
+    audio.disconnect(id => id !== sessionId);
     for (const [client, clientSessionId] of clients) {
       if (clientSessionId !== sessionId) continue;
       if (client.readyState === 1) {
@@ -626,6 +629,7 @@ function createWebSocketHub(app: FastifyInstance, db: DatabaseSync) {
   }
 
   function disconnectAllExcept(keepSessionId: string): void {
+    audio.disconnect(() => false);
     for (const [client, sessionId] of clients) {
       if (sessionId === keepSessionId) {
         client.close(1008, "credentials changed");
@@ -640,6 +644,7 @@ function createWebSocketHub(app: FastifyInstance, db: DatabaseSync) {
   }
 
   app.addHook("onClose", async () => {
+    audio.disconnect(() => false);
     clearInterval(heartbeat);
     for (const client of clients.keys()) client.close(1001, "server closing");
     clients.clear();
@@ -648,6 +653,7 @@ function createWebSocketHub(app: FastifyInstance, db: DatabaseSync) {
 
   return {
     clients,
+    audio,
     alive,
     broadcast,
     broadcastDevicesChanged,
@@ -1067,7 +1073,10 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
 
   app.post("/api/v1/auth/logout", async (request, reply) => {
     const session = sessionFromRequest(db, request);
-    if (session) revokeSession(db, session.id);
+    if (session) {
+      revokeSession(db, session.id);
+      hub.audio.disconnect(id => id !== session.id);
+    }
     const expiredCookie = clearSessionCookie(config.cookieSecure);
     reply.clearCookie(expiredCookie.name, expiredCookie.options);
     return reply.code(204).send();
@@ -1947,9 +1956,15 @@ export async function buildServer(options: BuildOptions = {}): Promise<FastifyIn
         return;
       }
       touchSession(db, session.id);
+      if (request.headers["x-yeomai-audio"] === "1") {
+        const target = request.headers["x-yeomai-target"];
+        if (Array.isArray(target)) return socket.close(1008);
+        hub.audio.attach(socket, session.id, session.deviceId ?? "", session.platform ?? "", target);
+        return;
+      }
       hub.clients.set(socket, session.id);
       hub.alive.set(socket, true);
-      socket.send(JSON.stringify({ type: "ready", latestSeq: hub.latestSeq() }));
+      socket.send(JSON.stringify({ type: "ready", audioRelay: 1, latestSeq: hub.latestSeq() }));
       hub.sendDevicesSnapshot(socket, session.id);
       hub.broadcastDevicesChanged();
       socket.on("pong", () => hub.alive.set(socket, true));

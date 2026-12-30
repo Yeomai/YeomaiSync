@@ -1,8 +1,11 @@
+import AVFoundation
+import CoreAudio
 import Cocoa
 import FlutterMacOS
 import ServiceManagement
 
 class MainFlutterWindow: NSWindow {
+  private let micOutput = MicOutput()
   private var startupChannel: FlutterMethodChannel?
   private var fileChannel: FlutterMethodChannel?
   private var nativePasteChannel: FlutterMethodChannel?
@@ -30,6 +33,7 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    micOutput.register(flutterViewController.engine.binaryMessenger)
 
     startupChannel = FlutterMethodChannel(
       name: "site.yeomai.yeomaiSync/startup",
@@ -127,5 +131,134 @@ class MainFlutterWindow: NSWindow {
     }
 
     super.awakeFromNib()
+  }
+}
+
+private final class MicOutput {
+  private var engine: AVAudioEngine?
+  private var player: AVAudioPlayerNode?
+  private let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
+  private var queued = 0
+  private var rendered = 0
+  private var dropped = 0
+  private var recoveries = 0
+  private var lastProgress: TimeInterval = 0
+  private var lastRecovery: TimeInterval = 0
+  private var outputID = AudioDeviceID(0)
+
+  private func routedToBlackHole() -> Bool {
+    guard let unit = engine?.outputNode.audioUnit else { return false }
+    var id = AudioDeviceID(0)
+    var size = UInt32(MemoryLayout.size(ofValue: id))
+    return AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+      kAudioUnitScope_Global, 0, &id, &size) == noErr && id == outputID
+  }
+  private var channel: FlutterMethodChannel?
+
+  func register(_ messenger: FlutterBinaryMessenger) {
+    channel = FlutterMethodChannel(name: "yeomai/audio", binaryMessenger: messenger)
+    channel?.setMethodCallHandler { [weak self] call, result in
+      guard let self else { return result(FlutterMethodNotImplemented) }
+      do {
+        switch call.method {
+        case "available": return result(self.virtualDevice() != nil)
+        case "start":
+          self.rendered = 0
+          self.dropped = 0
+          self.recoveries = 0
+          self.lastRecovery = 0
+          try self.start()
+        case "stats":
+          return result([self.rendered, self.dropped, self.recoveries])
+        case "restart": try self.start()
+        case "stop": self.stop()
+        case "write":
+          if let data = call.arguments as? FlutterStandardTypedData { try self.write(data.data) }
+        default: return result(FlutterMethodNotImplemented)
+        }
+        result(nil)
+      } catch {
+        self.stop()
+        result(FlutterError(code: "output", message: error.localizedDescription, details: nil))
+      }
+    }
+  }
+
+  private func virtualDevice() -> AudioDeviceID? {
+    var key = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
+      mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    let system = AudioObjectID(kAudioObjectSystemObject)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(system, &key, 0, nil, &size) == noErr, size > 0 else { return nil }
+    var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+    guard AudioObjectGetPropertyData(system, &key, 0, nil, &size, &ids) == noErr else { return nil }
+    key.mSelector = kAudioObjectPropertyName
+    for id in ids {
+      var value: Unmanaged<CFString>?
+      size = UInt32(MemoryLayout.size(ofValue: value))
+      if AudioObjectGetPropertyData(id, &key, 0, nil, &size, &value) == noErr,
+         let name = value?.takeRetainedValue(), name as String == "BlackHole 2ch" { return id }
+    }
+    return nil
+  }
+
+  private func start() throws {
+    stop()
+    let audio = AVAudioEngine()
+    guard var device = virtualDevice(), let unit = audio.outputNode.audioUnit,
+      AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
+        0, &device, UInt32(MemoryLayout<AudioDeviceID>.size)) == noErr
+    else { throw NSError(domain: "BlackHole", code: 1) }
+    let node = AVAudioPlayerNode()
+    audio.attach(node)
+    audio.connect(node, to: audio.mainMixerNode, format: format)
+    try audio.start()
+    outputID = device
+    engine = audio
+    player = node
+    guard routedToBlackHole() else { stop(); throw NSError(domain: "BlackHole", code: 3) }
+    lastProgress = ProcessInfo.processInfo.systemUptime
+    node.play()
+  }
+
+  private func stop() {
+    player?.stop()
+    engine?.stop()
+    player = nil
+    engine = nil
+    queued = 0
+  }
+
+  private func write(_ bytes: Data) throws {
+    let now = ProcessInfo.processInfo.systemUptime
+    let stalled = queued > 0 && now - lastProgress > 0.8
+    if stalled || engine?.isRunning != true || player?.isPlaying != true || !routedToBlackHole() {
+      guard now - lastRecovery > 1 else { throw NSError(domain: "BlackHole", code: 4) }
+      lastRecovery = now
+      recoveries += 1
+      try start()
+    }
+    guard let node = player else { throw NSError(domain: "audio", code: 2) }
+    guard queued < 5 else { dropped += 1; return }
+    if queued == 0 { lastProgress = now }
+    let count = bytes.count / 2
+    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)),
+      let samples = buffer.floatChannelData else { return }
+    buffer.frameLength = AVAudioFrameCount(count)
+    bytes.withUnsafeBytes { raw in
+      for i in 0..<count {
+        samples[0][i] = Float(Int16(bitPattern: UInt16(raw[i*2]) | UInt16(raw[i*2+1]) << 8)) / 32768
+      }
+    }
+    queued += 1
+    node.scheduleBuffer(buffer, completionCallbackType: .dataRendered) { [weak self, weak node] _ in
+      DispatchQueue.main.async {
+        if let self, let node, node === self.player {
+          self.queued -= 1
+          self.rendered += 1
+          self.lastProgress = ProcessInfo.processInfo.systemUptime
+        }
+      }
+    }
   }
 }

@@ -25,9 +25,8 @@ class _DesktopController with TrayListener, WindowListener {
     if (_isMac) {
       try {
         _launchedAtLogin =
-            await const MethodChannel(
-              'site.yeomai.yeomaiSync/startup',
-            ).invokeMethod<bool>('launchedAtLogin') ??
+            await const MethodChannel('site.yeomai.yeomaiSync/startup')
+                .invokeMethod<bool>('launchedAtLogin') ??
             false;
       } on PlatformException {
         _launchedAtLogin = false;
@@ -63,10 +62,26 @@ class _DesktopController with TrayListener, WindowListener {
     await File(iconPath).writeAsBytes(asset.buffer.asUint8List(), flush: true);
     await trayManager.setIcon(iconPath);
     await trayManager.setToolTip('YeomaiSync');
+    await setAudioMenu(null, false, null);
+  }
+
+  VoidCallback? endAudio;
+  Future<void> setAudioMenu(
+    String? label,
+    bool pending,
+    VoidCallback? stop,
+  ) async {
+    if (!_initialized) return;
+    endAudio = stop;
+    if (pending) await _toggleWindow(forceShow: true);
     await trayManager.setContextMenu(
       Menu(
         items: [
           MenuItem(key: 'show', label: '打开 YeomaiSync'),
+          if (label != null) ...[
+            MenuItem(key: 'audio', label: label),
+            MenuItem(key: 'stopAudio', label: pending ? '拒绝连接' : '结束麦克风'),
+          ],
           MenuItem.separator(),
           MenuItem(key: 'exit', label: '退出'),
         ],
@@ -102,9 +117,13 @@ class _DesktopController with TrayListener, WindowListener {
   @override
   void onTrayMenuItemClick(MenuItem menuItem) {
     switch (menuItem.key) {
+      case 'stopAudio':
+        endAudio?.call();
+      case 'audio':
       case 'show':
         _toggleWindow(forceShow: true);
       case 'exit':
+        endAudio?.call();
         Timer.run(() async {
           await trayManager.destroy();
           await windowManager.destroy();
@@ -124,6 +143,8 @@ class _DesktopController with TrayListener, WindowListener {
 }
 
 class DesktopShell {
+  static void microphone(String? label, bool pending, VoidCallback stop) =>
+      unawaited(_controller.setAudioMenu(label, pending, stop));
   static final _controller = _DesktopController();
 
   static Future<void> initialize(List<String> args) =>
@@ -132,4 +153,3 @@ class DesktopShell {
   static Future<void> authenticatedChanged(bool authenticated) =>
       _controller.setAuthenticated(authenticated);
 }
-

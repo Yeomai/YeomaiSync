@@ -1,4 +1,5 @@
 #include "flutter_window.h"
+#include "mic_output.h"
 
 #include <commctrl.h>
 #include <shellapi.h>
@@ -33,6 +34,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  RegisterMicOutput(flutter_controller_->engine()->messenger());
   flutter_view_handle_ = flutter_controller_->view()->GetNativeWindow();
   SetChildContent(flutter_view_handle_);
   windows_file_drop_channel_ =

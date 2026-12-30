@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
+import '../microphone/mic_io.dart';
 import '../model/direct_transfer.dart';
 import '../model/picked_file.dart';
 import 'direct_identity_io.dart';
@@ -50,6 +51,17 @@ class LocalDirectNetwork {
   final _probing = <String>{};
   final _probeAgain = <String>{};
   final _sessions = <String, _ReceiveSession>{};
+
+  // Registration must remain available even if binding or Bonjour fails.
+  DirectLocalInfo? get registrationInfo {
+    final identity = _identity;
+    if (identity == null) return null;
+    return DirectLocalInfo(
+      publicKey: identity.publicKey,
+      keyGeneration: identity.keyGeneration,
+      tlsFingerprint: identity.tlsFingerprint,
+    );
+  }
 
   bool get supported => true;
   Map<String, Object?>? get discoveryDiagnostic => {
@@ -94,6 +106,25 @@ class LocalDirectNetwork {
         shared: false,
       );
     }
+    Microphone.instance.dialLocal = (device) async {
+      final client = _pinnedClient(device.tlsFingerprint!)
+        ..findProxy = (_) => 'DIRECT';
+      try {
+        return await WebSocket.connect(
+          Uri(
+            scheme: 'wss',
+            host: device.host,
+            port: device.port,
+            path: '/v1/microphone',
+          ).toString(),
+          customClient: client,
+          headers: {'X-Yeomai-Source': deviceId},
+          compression: CompressionOptions.compressionOff,
+        ).timeout(const Duration(seconds: 3));
+      } finally {
+        client.close();
+      }
+    };
     _server!.listen(
       (request) => unawaited(_handleRequest(request)),
       onError: (_) {},
@@ -155,6 +186,7 @@ class LocalDirectNetwork {
   }
 
   Future<void> stop() async {
+    Microphone.instance.dialLocal = null;
     _discoveryGeneration += 1;
     _requestedScanGeneration += 1;
     _discoveryRestartPending = false;
@@ -841,6 +873,18 @@ class LocalDirectNetwork {
 
   Future<void> _handleRequest(HttpRequest request) async {
     try {
+      if (request.uri.path == '/v1/microphone' &&
+          WebSocketTransformer.isUpgradeRequest(request) &&
+          privateAddress(request.connectionInfo?.remoteAddress.address ?? '')) {
+        final source = request.headers.value('X-Yeomai-Source') ?? '';
+        final ws = await WebSocketTransformer.upgrade(
+          request,
+          compression: CompressionOptions.compressionOff,
+        );
+        ws.pingInterval = const Duration(seconds: 6);
+        unawaited(Microphone.instance.incoming(ws, source));
+        return;
+      }
       if (request.method == 'GET' && request.uri.path == '/v1/ping') {
         await _sendJson(request.response, HttpStatus.ok, {
           'deviceId': _deviceId,

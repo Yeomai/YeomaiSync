@@ -21,6 +21,8 @@ import 'theme_controller.dart';
 import 'ui_helpers.dart';
 import 'widgets/account_settings_dialog.dart';
 import 'widgets/composer.dart';
+import 'widgets/microphone.dart'
+    if (dart.library.js_interop) 'widgets/microphone_stub.dart';
 import 'widgets/empty_state.dart';
 import 'widgets/home_header.dart';
 import 'widgets/lan_targets_bar.dart';
@@ -573,6 +575,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   startupSupported: startup.supported,
                   startupEnabled: startup.enabled,
                   onToggleStartup: () => _toggleStartup(startup.enabled),
+                  onMicrophone: kIsWeb ? null : () => showMicrophone(context),
                   onShowLoginDevices: _showLoginDevices,
                   onClearAllMessages: _clearAllMessages,
                   onRefresh: () =>
@@ -580,6 +583,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   onSearch: _showSearch,
                   onAbout: () => unawaited(_openAbout()),
                 ),
+                if (!kIsWeb) const MicBar(),
                 Expanded(
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,

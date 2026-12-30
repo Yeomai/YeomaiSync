@@ -19,6 +19,7 @@ class HomeHeader extends StatelessWidget {
     required this.startupSupported,
     required this.startupEnabled,
     required this.onToggleStartup,
+    this.onMicrophone,
     required this.onShowLoginDevices,
     required this.onClearAllMessages,
     required this.onRefresh,
@@ -37,6 +38,7 @@ class HomeHeader extends StatelessWidget {
   final bool startupSupported;
   final bool startupEnabled;
   final VoidCallback onToggleStartup;
+  final VoidCallback? onMicrophone;
   final VoidCallback onShowLoginDevices;
   final VoidCallback onClearAllMessages;
   final VoidCallback onRefresh;
@@ -151,6 +153,12 @@ class HomeHeader extends StatelessWidget {
                   child: const Text('开机启动'),
                 ),
               const Divider(height: 1),
+              if (onMicrophone != null)
+                MenuItemButton(
+                  leadingIcon: const Icon(Icons.mic_none_rounded),
+                  onPressed: onMicrophone,
+                  child: const Text('无线麦克风'),
+                ),
               MenuItemButton(
                 leadingIcon: const Icon(Icons.devices_outlined),
                 onPressed: onShowLoginDevices,
